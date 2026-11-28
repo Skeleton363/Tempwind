@@ -120,8 +120,9 @@ static void access_violation( EXCEPTION_RECORD *rec, ULONG_PTR access, ULONG_PTR
 }
 
 /* An execute fault's [0] (sx.c L2440-2447): EXCEPTION_EXECUTE_FAULT when the
- * process's execute flags have MEM_EXECUTE_OPTION_DISABLE (DEP; Wine's
- * default, unix/process.c L77), else EXCEPTION_READ_FAULT. */
+ * process's execute flags have MEM_EXECUTE_OPTION_DISABLE (DEP), else
+ * EXCEPTION_READ_FAULT. A 64-bit process always has it (unix/process.c
+ * L1475-1478), so [0] is 8; the query stays as Wine's. */
 static ULONG_PTR execute_access( void )
 {
     ULONG flags = 0;
