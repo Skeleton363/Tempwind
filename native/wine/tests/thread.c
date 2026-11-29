@@ -380,7 +380,7 @@ static int newest_green_id( void )
 
 /* kernel32's sync test: a thread created suspended and terminated before it
  * ran. kill_thread's cleanup_thread closes the server's end of its request
- * pipe (server/thread.c L1626, L625), so the thread's first request,
+ * pipe (server/thread.c L1628, L625), so the thread's first request,
  * init_thread, fails with EPIPE natively and the thread ends through
  * abort_thread(0) (unix/server.c L238). The in-process server reads no
  * request then, and the thread must end the same way, the process going

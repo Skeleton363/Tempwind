@@ -495,7 +495,7 @@ diff --git a/server/thread.c b/server/thread.c
 + * Returns 0 when no server thread reads it because the server closed the
 + * read end of the client's request pipe (request_fd, the write end): the
 + * server killed the thread, and kill_thread's cleanup_thread released its
-+ * request_fd (L1626, L625), before the thread's first request when it hadn't
++ * request_fd (L1628, L625), before the thread's first request when it hadn't
 + * started. Natively the client's write then fails with EPIPE and the thread
 + * ends (unix/server.c L238); Emscripten's pipes take the write and report
 + * the closed read end only as POLLERR. Anything else is a server bug. */
