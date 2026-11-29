@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { loadWineInputs } from './node-files.mjs';
 import { loadHostDir, writeBackHostDir } from './host-dir.mjs';
-import { createWineProcess, unixExitCode } from './wine-process.mjs';
+import { createWineProcess, statusOfExit, unixExitCode } from './wine-process.mjs';
 
 const usage = 'usage: run-wine.mjs [--dir HOST] [--cwd C:\\DIR] [--env NAME=VALUE]... [--stats] FILE.exe [ARGS...]';
 const argv = process.argv.slice(2);
@@ -65,8 +65,12 @@ let status;
 try {
   status = await proc.run();
 } catch (e) {
-  console.error(`run-wine: the process stopped: ${e.message}`);
-  process.exitCode = 1;
+  // Wine's own exit() or _exit() is the process's status, not a stop.
+  status = statusOfExit(e);
+  if (status === undefined) {
+    console.error(`run-wine: the process stopped: ${e.message}`);
+    process.exitCode = 1;
+  }
 }
 if (hostDir !== undefined) {
   // Whatever the outcome: C:\work goes back to HOST.

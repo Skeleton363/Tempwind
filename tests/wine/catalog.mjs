@@ -2,8 +2,8 @@
 // The AOT catalog and the boot-set manifest of a Wine process
 // (docs/design/wine-build.md, "Packaging for the Unix side").
 //
-//   node tests/wine/catalog.mjs [--all] [--dir target/wine] [--cli target/release/x64wasm] [--jobs N]
-//   node tests/wine/catalog.mjs --check [--all] [--dir target/wine]
+//   node tests/wine/catalog.mjs [--all] [--tests] [--dir target/wine] [--cli target/release/x64wasm] [--jobs N]
+//   node tests/wine/catalog.mjs --check [--all] [--tests] [--dir target/wine]
 //
 // Build: runs `translate-pe FILE --shared --null-check --store-check` per PE
 // file of target/wine (or --dir, or TW_WINE_DIR): the closure's lib/ files
@@ -30,6 +30,8 @@ import { readPrefix } from '../../runtime/src/wine/node-files.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 
 export const PROGRAMS = ['hello.exe', 'l2_int.exe', 'l2_crt.exe', 'l2_float.exe', 'basic.exe', 'l2_threads.exe', 'l2_suspend.exe', 'l2_seh.exe', '7zz.exe', 'coremark.exe'];
+/** The conformance test executables of the wine.lock release, under pe/tests/ (`--tests`; wine-build.md, "Conformance runs (M5)"). */
+export const TEST_EXES = ['kernel32_test.exe', 'ntdll_test.exe'];
 export const OPTIONS = ['--shared', '--null-check', '--store-check'];
 const MEMFS_LIB = '/wine/lib/wine/x86_64-windows';
 const MEMFS_DATA = '/wine/share/wine';
@@ -47,15 +49,16 @@ export function imageBase(bytes, name) {
 }
 
 function parseArgs(argv) {
-  const a = { all: false, check: false, dir: process.env.TW_WINE_DIR ?? 'target/wine', cli: 'target/release/x64wasm', jobs: Math.max(1, cpus().length) };
+  const a = { all: false, tests: false, check: false, dir: process.env.TW_WINE_DIR ?? 'target/wine', cli: 'target/release/x64wasm', jobs: Math.max(1, cpus().length) };
   for (let i = 0; i < argv.length; i++) {
     switch (argv[i]) {
       case '--all': a.all = true; break;
+      case '--tests': a.tests = true; break;
       case '--check': a.check = true; break;
       case '--dir': a.dir = argv[++i]; break;
       case '--cli': a.cli = argv[++i]; break;
       case '--jobs': a.jobs = Number(argv[++i]); break;
-      default: throw new Error(`usage: catalog.mjs [--all] [--check] [--dir DIR] [--cli PATH] [--jobs N] (got ${argv[i]})`);
+      default: throw new Error(`usage: catalog.mjs [--all] [--tests] [--check] [--dir DIR] [--cli PATH] [--jobs N] (got ${argv[i]})`);
     }
   }
   a.dir = resolve(a.dir);
@@ -66,7 +69,7 @@ function parseArgs(argv) {
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 
 /** The catalog's entries and the boot set's files, from target/wine. */
-export function plan(dir, all) {
+export function plan(dir, all, tests = false) {
   const closure = readJson(join(dir, 'closure.json'));
   const rebasedPath = join(dir, 'rebased/rebase.json');
   const rebased = new Map((existsSync(rebasedPath) ? readJson(rebasedPath).modules : []).map((m) => [m.path, m]));
@@ -80,6 +83,9 @@ export function plan(dir, all) {
     files.push({ name: m.name, memfs: `/wine/${m.path}`, source: mv ? `rebased/${m.path}` : `pe/${m.path}`, base: mv ? BigInt(mv.base) : BigInt(m.base) });
   }
   for (const p of PROGRAMS) files.push({ name: p, memfs: `${prefixPath}/drive_c/tempwind/${p}`, source: p, base: null });
+  // --tests: the conformance exes, translated like a program (the `lib/` filter above drops pe/tests/).
+  const testExes = tests ? TEST_EXES : [];
+  for (const p of testExes) files.push({ name: p, memfs: `${prefixPath}/drive_c/tempwind/${p}`, source: `pe/tests/${p}`, base: null });
   // Everything the closure lists in lib/ goes into the boot set, translated or not.
   const bootPe = lib.concat(closure.modules.filter((m) => SKIP.has(m.name))).map((m) => {
     const mv = rebased.get(m.path);
@@ -87,7 +93,9 @@ export function plan(dir, all) {
   });
   const bootData = closure.data_files.map((f) => ({ path: `/wine/${f}`, source: `native/opt/wine-11.0/${f}`, lazy: true }));
   const bootPrograms = PROGRAMS.map((p) => ({ path: `${prefixPath}/drive_c/tempwind/${p}`, source: p, lazy: false }));
-  return { closure, files, lib, boot: [...bootPe, ...bootData, ...bootPrograms] };
+  // The test exes are lazy: run-wine.mjs writes the one it runs, and no other process needs the other.
+  const bootTests = testExes.map((p) => ({ path: `${prefixPath}/drive_c/tempwind/${p}`, source: `pe/tests/${p}`, lazy: true }));
+  return { closure, files, lib, boot: [...bootPe, ...bootData, ...bootPrograms, ...bootTests] };
 }
 
 function translate(cli, dir, entry, outDir) {
@@ -118,7 +126,7 @@ async function pool(items, jobs, fn) {
 
 async function build(a) {
   const { dir } = a;
-  const { closure, files, boot } = plan(dir, a.all);
+  const { closure, files, boot } = plan(dir, a.all, a.tests);
   for (const f of files) if (!existsSync(join(dir, f.source))) throw new Error(`${f.name}: ${f.source} is missing in ${dir} (run tests/wine/prepare.sh)`);
   if (!existsSync(a.cli)) throw new Error(`${a.cli} is missing (cargo build --release -p x64wasm-cli)`);
   const cliSha = sha256(readFileSync(a.cli));
@@ -189,7 +197,7 @@ function check(a) {
   const failures = checkPrefix(dir);
   if (a.all) {
     const have = new Set(catalog.modules.map((m) => m.path));
-    for (const f of plan(dir, true).files) if (!have.has(f.memfs)) failures.push(`${f.name}: not in catalog.json`);
+    for (const f of plan(dir, true, a.tests).files) if (!have.has(f.memfs)) failures.push(`${f.name}: not in catalog.json`);
   }
   let bytes = 0;
   for (const m of catalog.modules) {

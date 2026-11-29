@@ -17,6 +17,7 @@
 // (bz2 and xz store none, so the extracted file is stamped with the host clock).
 // Compare OUT with expected/ using compare.mjs.
 import { spawn, spawnSync } from 'node:child_process';
+import { TRANSLATED_ENV, envArgs } from '../wine/translated-env.mjs';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -62,7 +63,7 @@ const groups = new Map();
 for (const s of steps) groups.set(s.group, [...(groups.get(s.group) ?? []), s]);
 
 // The environment is the same in every mode: UTC (zip's DOS times are local time), no Wine noise.
-const env = { ...process.env, TZ: 'UTC', WINEDEBUG: '-all' };
+const env = { ...process.env, ...TRANSLATED_ENV };
 let wine = null;
 if (mode === 'wine') {
   wine = values.wine ?? process.env.WINE ?? (spawnSync('which', ['wine64']).status === 0 ? 'wine64' : '/usr/lib/wine/wine64');
@@ -74,8 +75,8 @@ if (mode === 'wine') {
 function command(args, work) {
   if (mode === 'native') return [exe, args];
   if (mode === 'wine') return [wine, [exe, ...args]];
-  // translated: our Wine reads only the environment its host is given (wine-unix.md section 8), not this process's: pass WINEDEBUG on.
-  return [process.execPath, [join(root, 'runtime/src/wine/run-wine.mjs'), '--env', `WINEDEBUG=${env.WINEDEBUG}`, '--dir', work, exe, ...args]];
+  // translated: our Wine reads only the environment its host is given (wine-unix.md section 8), not this process's: pass the whole translated environment on.
+  return [process.execPath, [join(root, 'runtime/src/wine/run-wine.mjs'), ...envArgs(), '--dir', work, exe, ...args]];
 }
 
 function run(cmd, args, cwd) {
