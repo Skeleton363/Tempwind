@@ -1392,7 +1392,9 @@ The units not ok, by cause (`cause` from the results files; failures / checks ex
   - the 7-Zip matrix 138 of 138 with the whole translated environment, in 68 s;
   - both exes give "The first conformance table" above, the same as WP4's run.
 
-**Next:** WP5, the triage (deep-worker), from its row and the first table; its WIP track is `m5-wp5-wip`. Then the cleanup pass (trial 8) and `/milestone-close`.
+**In progress (since 2026-11-29, about 21:36 UTC):** WP5, the triage (deep-worker), from its row and the first table, in its own worktree from `1826edd`; its WIP track is `m5-wp5-wip`.
+
+**Next:** WP5's merge, then the cleanup pass (trial 8) and `/milestone-close`.
 
 **How to resume** (a fresh session, from `claude/stoic-ride-hyjt1a`'s head):
 1. Read this M5 section: decisions 6, 9 and 10, "Found at the merges", "The first conformance table", and the work-package table.
@@ -1551,7 +1553,7 @@ The units not ok, by cause (`cause` from the results files; failures / checks ex
 
 ## Next step: M5, "Exceptions and conformance tracked", in a new session
 
-**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP4 are merged, the first conformance table is recorded, WP5 is next, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
+**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP4 are merged, the first conformance table is recorded, WP5 is running, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
 
 **M4 is done: the 7-Zip matrix gives 138 of 138 on Wine, CoreMark validates, both benchmarks are tracked on Wine, win32u loads, guest threads are green threads, and the shim is deleted.** Its draft PR, "[Phase 2] Console programs on Wine", waits for the owner's review and merge. It asks for a human review of `signal_wasm64.c`, `green.c` and `green_pthread.c`. M5 starts from `main` after it.
 
