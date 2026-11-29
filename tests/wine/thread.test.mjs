@@ -23,7 +23,8 @@ const WELL_BEFORE_MS = 10000;
 const lines = (s) => s.split('\n').filter((l) => l);
 
 test('thread: the harness checks pass', async () => {
-  const checks = ['switch_two_threads', 'join_and_exit_order', 'sigquit_kills_sleeper'];
+  const checks = ['switch_two_threads', 'join_and_exit_order', 'sigquit_kills_sleeper',
+    'kill_before_start', 'descriptor_table_entry'];
   const h = await start();
   await runChecks(h, checks);
   const { out } = h;

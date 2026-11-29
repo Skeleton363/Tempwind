@@ -684,9 +684,38 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
     tw_unsupported( "set_thread_wow64_context" );
 }
 
+/* L2746-2764, for NtQueryInformationThread(ThreadDescriptorTableEntry)
+ * (unix/thread.c L2210-2213). A selector with its TI bit clear is a GDT one
+ * (is_gdt_sel, unix_private.h L686-689). The rest is ldt_get_entry
+ * (unix/virtual.c L4209-4252), which virtual.c compiles only for i386 and
+ * x86-64 hosts: a 64-bit process has no LDT, since only WoW64 allocates
+ * entries (NtSetLdtEntries answers STATUS_NOT_IMPLEMENTED, L4264), so it
+ * finds no entry and returns STATUS_UNSUCCESSFUL. For another process it
+ * opens the process first (L4230) and returns that failure; the other process,
+ * 64-bit too, has no WoW64 PEB to read an LDT copy from (L4236-4247). */
 NTSTATUS get_thread_ldt_entry( HANDLE handle, THREAD_DESCRIPTOR_INFORMATION *info, ULONG len )
 {
-    tw_unsupported( "get_thread_ldt_entry" );
+    THREAD_BASIC_INFORMATION tbi;
+    HANDLE process;
+    NTSTATUS status;
+
+    if (len != sizeof(*info)) return STATUS_INFO_LENGTH_MISMATCH;
+    if (info->Selector >> 16) return STATUS_UNSUCCESSFUL;
+    if (!(info->Selector & 4)) return STATUS_UNSUCCESSFUL;
+
+    if (handle != GetCurrentThread())
+    {
+        status = NtQueryInformationThread( handle, ThreadBasicInformation, &tbi, sizeof(tbi), NULL );
+        if (status) return status;
+    }
+    else tbi.ClientId = NtCurrentTeb()->ClientId;
+
+    if (tbi.ClientId.UniqueProcess != NtCurrentTeb()->ClientId.UniqueProcess)
+    {
+        if ((status = NtOpenProcess( &process, PROCESS_ALL_ACCESS, NULL, &tbi.ClientId ))) return status;
+        NtClose( process );
+    }
+    return STATUS_UNSUCCESSFUL;
 }
 
 void set_process_instrumentation_callback( void *callback )

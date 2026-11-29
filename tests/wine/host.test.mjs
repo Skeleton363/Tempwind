@@ -39,6 +39,29 @@ async function smallHost() {
   return { host, out };
 }
 
+// The FS calls the syscalls make (__syscall_stat64: FS.stat and FS.lstat;
+// __syscall_openat: FS.open). POSIX resolves "name/" only to a directory;
+// the server's open_fd relies on it (server/fd.c L1989-1990).
+test('paths: a trailing slash after a file is ENOTDIR, after a directory it resolves', async () => {
+  const { host } = await smallHost();
+  const FS = host.FS;
+  const ENOTDIR = 54; // Emscripten's (WASI's) errno value
+  FS.mkdirTree('/t/dir');
+  FS.writeFile('/t/file', 'x');
+  FS.symlink('/t/file', '/t/link');
+  FS.symlink('/t/dir', '/t/dirlink');
+  assert.throws(() => FS.stat('/t/file/'), (e) => e.errno === ENOTDIR);
+  assert.throws(() => FS.stat('/t/link/'), (e) => e.errno === ENOTDIR);
+  assert.throws(() => FS.open('/t/file/', 0 /* O_RDONLY */), (e) => e.errno === ENOTDIR);
+  assert.throws(() => FS.open('/t/file/', 0o101 /* O_WRONLY | O_CREAT */));
+  assert.equal(FS.readFile('/t/file', { encoding: 'utf8' }), 'x', 'the file is unchanged');
+  assert.ok(FS.isDir(FS.stat('/t/dir/').mode));
+  assert.ok(FS.isDir(FS.stat('/t/dirlink/').mode));
+  assert.ok(FS.isFile(FS.stat('/t/file').mode));
+  assert.ok(FS.isDir(FS.stat('/').mode));
+  FS.close(FS.open('/t/dir/', 0));
+});
+
 test('stdio: fds 0-2 are FIFOs, not ttys, and writes still reach the host', async () => {
   const { host, out } = await smallHost();
   for (const fd of [0, 1, 2]) {

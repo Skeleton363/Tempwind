@@ -145,6 +145,7 @@ export async function createUnixHost(opts) {
     },
     preRun: [() => {
       Object.assign(Module.ENV, env);
+      trailingSlashNotDir(Module.FS);
       createStdio(Module.FS, { stdin, stdout, stderr });
     }],
     onGreenWake: greenWake,
@@ -391,6 +392,27 @@ function createScheduler(getRaw, stderr, encoder) {
         (e) => { ended(MAIN_THREAD); settle(false, e); });
       return result;
     },
+  };
+}
+
+// POSIX resolves a path that ends in '/' only to a directory: "file/" is
+// ENOTDIR (POSIX.1-2017, 4.13 "Pathname Resolution"). Emscripten's
+// FS.lookupPath drops empty components, so "file/" resolves to the file, and
+// open() and stat() succeed. Wine relies on the error: the server's open_fd
+// answers STATUS_OBJECT_NAME_INVALID for a name ending in '/' whose open fails
+// with ENOENT or ENOTDIR (server/fd.c L1989-1990), as ntdll's path test checks
+// for "kernel32.dll\". FS.open, FS.stat and the rest fail with it. A symlink
+// that is the last component and isn't followed is left as it is.
+const ENOTDIR = 54; // Emscripten's errno (WASI's ERRNO_NOTDIR)
+function trailingSlashNotDir(FS) {
+  const lookupPath = FS.lookupPath;
+  FS.lookupPath = function (path, opts = {}) {
+    const found = lookupPath.call(this, path, opts);
+    if (!opts.parent && path.length > 1 && path.endsWith('/') && found.node &&
+        !FS.isDir(found.node.mode) && !FS.isLink(found.node.mode)) {
+      throw new FS.ErrnoError(ENOTDIR);
+    }
+    return found;
   };
 }
 
