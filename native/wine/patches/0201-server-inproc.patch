@@ -8,7 +8,9 @@ the signals and main_loop don't run.
   the client calls inproc_server_request, which reads the request of the
   one server thread whose request pipe holds data (read_request); the
   client then reads the reply as Wine does. An empty reply pipe is a
-  server bug.
+  server bug. A request no server thread reads because the server closed
+  the pipe's read end (it killed the thread) ends the thread, as the
+  native write's EPIPE does; any other unread request stops loudly.
 - Waits (unix/server.c, server/thread.c): a wait_fd read that gets
   EAGAIN waits in green.c (inproc_wait_wakeup); send_thread_wakeup wakes
   the waiters after its write.
@@ -59,7 +61,7 @@ diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
 +extern int inproc_client_fd_pop( obj_handle_t *handle );
 +extern void inproc_wait_wakeup( void );
 +/* the server's (server/thread.c): */
-+extern void inproc_server_request( void );
++extern int inproc_server_request( int request_fd );
 +#endif
 +
  /* atomically exchange a 64-bit value */
@@ -77,13 +79,16 @@ diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
          server_protocol_perror("read");
      }
      /* the server closed the connection; time to die... */
-@@ -291,6 +306,10 @@
+@@ -291,6 +306,13 @@
      unsigned int ret;
- 
+
      if ((ret = send_request( req ))) return ret;
 +#ifdef __EMSCRIPTEN__
-+    /* Tempwind: the in-process server reads and handles it now (section 7). */
-+    inproc_server_request();
++    /* Tempwind: the in-process server reads and handles it now (section 7).
++     * It returns 0 when the server had closed the request pipe's read end
++     * (it killed the thread): Emscripten's pipes take that write, where
++     * natively it fails with EPIPE and the thread ends (L238). */
++    if (!inproc_server_request( ntdll_get_thread_data()->request_fd )) abort_thread( 0 );
 +#endif
      return wait_reply( req );
  }
@@ -233,7 +238,7 @@ diff --git a/server/file.h b/server/file.h
 +
 +/* defined here, in the server */
 +extern void inproc_server_init( int msg_fd );
-+extern void inproc_server_request( void );
++extern int inproc_server_request( int request_fd );
 +extern timeout_t inproc_server_next_timeout( void );
 +extern void inproc_server_run_timeouts( void );
 +extern int inproc_is_registry_save( struct timeout_user *user );
@@ -477,7 +482,7 @@ diff --git a/server/thread.c b/server/thread.c
      do
      {
          for (i = 0; i < MAX_INFLIGHT_FDS; i++)
-@@ -1604,6 +1620,27 @@
+@@ -1604,6 +1620,37 @@
      return -1;
  }
  
@@ -485,9 +490,18 @@ diff --git a/server/thread.c b/server/thread.c
 +/* Tempwind (wine-unix.md, section 7): after the client wrote a request, read
 + * and handle it. One request is pending at a time: the client reads its
 + * reply before it sends another, so it is in the one request pipe that holds
-+ * data. */
-+void inproc_server_request( void )
++ * data. Returns 1 when it was handled.
++ *
++ * Returns 0 when no server thread reads it because the server closed the
++ * read end of the client's request pipe (request_fd, the write end): the
++ * server killed the thread, and kill_thread's cleanup_thread released its
++ * request_fd (L1626, L625), before the thread's first request when it hadn't
++ * started. Natively the client's write then fails with EPIPE and the thread
++ * ends (unix/server.c L238); Emscripten's pipes take the write and report
++ * the closed read end only as POLLERR. Anything else is a server bug. */
++int inproc_server_request( int request_fd )
 +{
++    struct pollfd pfd = { .fd = request_fd, .events = POLLOUT };
 +    struct thread *thread;
 +
 +    set_current_time();
@@ -496,8 +510,9 @@ diff --git a/server/thread.c b/server/thread.c
 +        if (!thread->request_fd || thread->state == TERMINATED) continue;
 +        if (!check_fd_events( thread->request_fd, POLLIN )) continue;
 +        read_request( thread );
-+        return;
++        return 1;
 +    }
++    if (poll( &pfd, 1, 0 ) == 1 && (pfd.revents & POLLERR)) return 0;
 +    tw_unsupported( "a request in no server thread's request pipe (in-process server)" );
 +}
 +#endif

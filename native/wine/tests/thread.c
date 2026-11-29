@@ -360,6 +360,80 @@ static const char *sigquit_kills_sleeper( void )
     return NULL;
 }
 
+/* ---- a kill before the thread's first request (M5) ---- */
+
+static void WINAPI never_runs( void *arg )
+{
+    ((struct targ *)arg)->after = 1;
+}
+
+/* The id of the live green thread spawned last: ids grow with each spawn
+ * (section 9, "Create"). */
+static int newest_green_id( void )
+{
+    int id, newest = 0;
+
+    for (id = 1; id < 4096; id++)
+        if (green_thread_by_id( id )) newest = id;
+    return newest;
+}
+
+/* kernel32's sync test: a thread created suspended and terminated before it
+ * ran. kill_thread's cleanup_thread closes the server's end of its request
+ * pipe (server/thread.c L1626, L625), so the thread's first request,
+ * init_thread, fails with EPIPE natively and the thread ends through
+ * abort_thread(0) (unix/server.c L238). The in-process server reads no
+ * request then, and the thread must end the same way, the process going
+ * on. */
+static const char *kill_before_start( void )
+{
+    struct targ a = { 0 };
+    HANDLE thread;
+    int id;
+
+    TW_EXPECT( (thread = spawn( never_runs, &a, THREAD_CREATE_FLAGS_CREATE_SUSPENDED )) );
+    TW_EXPECT( (id = newest_green_id()) > 1 );
+    if (NtTerminateThread( thread, 0x77 )) return tw_fail( "NtTerminateThread failed" );
+    if (wait_for( thread )) return tw_fail( "the thread's handle wasn't signaled" );
+    UNTIL( !green_thread_by_id( id ) );  /* it started, sent init_thread and ended */
+    if (a.after) return tw_fail( "the killed thread ran its routine" );
+    if (thread_info( thread ).ExitStatus != 0x77) return tw_fail( "exit status %#x", (unsigned)thread_info( thread ).ExitStatus );
+    NtClose( thread );
+    return NULL;
+}
+
+/* ---- ThreadDescriptorTableEntry (M5) ---- */
+
+/* kernel32's thread test queries every thread information class, this one
+ * with selector 0. A 64-bit process has no LDT: a GDT selector, one past
+ * 16 bits and an LDT one all fail with STATUS_UNSUCCESSFUL, after the length
+ * and the handle are checked (signal_x86_64.c L2746-2764, unix/virtual.c
+ * L4209-4252). */
+static const char *descriptor_table_entry( void )
+{
+    THREAD_DESCRIPTOR_INFORMATION info;
+    static const DWORD selectors[] = { 0, 0x2b, 0x33, 0x10004, 0x0f, 0x1007 };
+    NTSTATUS status;
+    unsigned int i;
+    ULONG len;
+
+    for (i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
+    {
+        memset( &info, 0, sizeof(info) );
+        info.Selector = selectors[i];
+        len = 0xdead;
+        status = NtQueryInformationThread( NtCurrentThread(), ThreadDescriptorTableEntry, &info, sizeof(info), &len );
+        if (status != STATUS_UNSUCCESSFUL) return tw_fail( "selector %#x: status %#x", (unsigned)selectors[i], (unsigned)status );
+        if (len != 0xdead) return tw_fail( "selector %#x: a length on failure", (unsigned)selectors[i] );
+    }
+    info.Selector = 0x0f;
+    status = NtQueryInformationThread( NtCurrentThread(), ThreadDescriptorTableEntry, &info, sizeof(info) - 1, NULL );
+    if (status != STATUS_INFO_LENGTH_MISMATCH) return tw_fail( "short length: status %#x", (unsigned)status );
+    status = NtQueryInformationThread( (HANDLE)0xdeadbee0, ThreadDescriptorTableEntry, &info, sizeof(info), NULL );
+    if (status != STATUS_INVALID_HANDLE) return tw_fail( "bad handle: status %#x", (unsigned)status );
+    return NULL;
+}
+
 /* ---- the checks that end the process (alone) ---- */
 
 static void report( const char *name, const char *detail )
@@ -488,6 +562,8 @@ static const struct tw_check checks[] =
     { "switch_two_threads", switch_two_threads },
     { "join_and_exit_order", join_and_exit_order },
     { "sigquit_kills_sleeper", sigquit_kills_sleeper },
+    { "kill_before_start", kill_before_start },
+    { "descriptor_table_entry", descriptor_table_entry },
     { "process_exit_from_thread", process_exit_from_thread, TW_ALONE },
     { "main_exit_parks", main_exit_parks, TW_ALONE },
     { "exit_with_two_alive", exit_with_two_alive, TW_ALONE },
