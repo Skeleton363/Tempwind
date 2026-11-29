@@ -44,6 +44,15 @@ export function unixExitCode(status) {
   return s && !(s & 0xff) ? 1 : s & 0xff;
 }
 
+/**
+ * Wine's own exit() or _exit() (an Emscripten ExitStatus rejection of run(), abort_thread's
+ * ends included) is the process's status: its code, as a u32. Any other rejection is a stop
+ * (undefined). docs/design/wine-build.md, "Conformance runs (M5)".
+ */
+export function statusOfExit(e) {
+  return e && e.name === 'ExitStatus' && Number.isInteger(e.status) ? e.status >>> 0 : undefined;
+}
+
 const hex = (v) => '0x' + BigInt.asUintN(64, BigInt(v)).toString(16);
 const u64 = (v) => BigInt.asUintN(64, BigInt(v));
 

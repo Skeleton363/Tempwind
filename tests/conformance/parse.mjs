@@ -52,3 +52,32 @@ export function parseList(text) {
   }
   return out;
 }
+
+/**
+ * The unit's full Windows status from run-wine.mjs's `--stats` line `run-wine: status 0x...` on
+ * stderr (the process's exit code keeps only 8 bits), or null when the run settled with none
+ * (`run-wine: status (none)`, a stop, a kill).
+ */
+export function parseWineStatus(stderr) {
+  const m = /^run-wine: status 0x([0-9a-f]+)\b/m.exec(stderr);
+  return m ? Number(BigInt.asUintN(32, BigInt('0x' + m[1]))) : null;
+}
+
+/**
+ * The optional per-unit `cause` of a translated run (docs/design/wine-build.md, "Conformance
+ * runs (M5)"): for `unsupported`, the first `tempwind:` line; for `crashed`, the first
+ * "wine: Call from ... to unimplemented function" line, else the "the process stopped" message,
+ * else the status in hex; none (undefined) for the other statuses.
+ * @param {{status: string, output: string, exit: number}} r
+ */
+export function causeOf({ status, output, exit }) {
+  const lines = output.split(/\r?\n/);
+  const first = (re) => lines.find((l) => re.test(l));
+  if (status === 'unsupported') return first(/^tempwind:/)?.trim();
+  if (status !== 'crashed') return undefined;
+  const call = first(/wine: Call from .* to unimplemented function/);
+  if (call) return call.trim();
+  const stopped = first(/^run-wine: the process stopped:/);
+  if (stopped) return stopped.replace(/^run-wine: /, '').trim();
+  return exit >= 0 ? '0x' + (exit >>> 0).toString(16) : undefined;
+}

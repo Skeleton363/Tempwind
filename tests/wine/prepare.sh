@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare the inputs of `npm run test:wine` (docs/design/wine-unix.md, section 10).
 #
-#   tests/wine/prepare.sh [--fetch] [--all]
+#   tests/wine/prepare.sh [--fetch] [--all] [--tests]
 #
 # 1. Fetches the assets of tests/targets/wine.lock into target/wine: the PE
 #    tree, the prefix and the native tree (with share/wine), unpacked there.
@@ -26,17 +26,22 @@
 #    (target/wasm32-unknown-unknown/release/x64wasm_{rt,fp}.wasm), which the
 #    Wine processes of test:wine load.
 #
+# --tests also puts the conformance exes (kernel32_test.exe, ntdll_test.exe) in the
+# catalog (catalog.mjs --tests; wine-build.md, "Conformance runs (M5)").
+#
 # Needs curl, zstd, tar, x86_64-w64-mingw32-gcc, cargo, node; Docker for build.sh.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 fetch=0
 all=
+tests=
 for arg in "$@"; do
   case "$arg" in
     --fetch) fetch=1 ;;
     --all) all=--all ;;
-    *) echo "usage: $0 [--fetch] [--all]" >&2; exit 2 ;;
+    --tests) tests=--tests ;;
+    *) echo "usage: $0 [--fetch] [--all] [--tests]" >&2; exit 2 ;;
   esac
 done
 
@@ -115,5 +120,5 @@ cargo build -q --release -p x64wasm-rt -p x64wasm-fp --target wasm32-unknown-unk
 target/release/pe-rebase --tree "$out/pe" --closure "$out/closure.json" --out "$out/rebased"
 target/release/pe-rebase --verify --tree "$out/pe" --closure "$out/closure.json" --out "$out/rebased"
 target/release/x64wasm bridge --out "$out/bridge.wasm"
-node tests/wine/catalog.mjs $all --dir "$out"
+node tests/wine/catalog.mjs $all $tests --dir "$out"
 echo "ready: $out, target/wine-unix"
