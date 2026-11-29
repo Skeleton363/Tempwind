@@ -1325,8 +1325,9 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 | WP2: the translator (merged, `49be8a2`; the closure's count in `66333e5`) | deep-worker | after the contracts, in parallel | decision 3: `crates/x64wasm/**` (`emit.rs`'s sites L853 and L896, `$fault` L759-786), `crates/x64wasm/tests/store_check.rs` (L92-214), `crates/testkit/tests/spike.rs` (L143, L182-195) | Rust tests for int3, the store fault's kind and address (single, straddling, `rep` in both directions) and the `rep` bound, failing on today's code; the old tests converted; L5 snapshots reviewed; replay 100 %; census `--check` |
 | WP3: l2_seh (merged, `d7cc964`) | builder | after the contracts, in parallel | decision 7: `tests/native/l2_seh.c`, `.expected`, `.exitcode`; `tests/native/build.sh` and its sha256 line; `ci.yml`'s census list (L94-97), `l2-exes` artifact (L196-201) and Windows loop (L259); `tests/wine/prepare.sh`'s copy line (L113); `catalog.mjs` PROGRAMS. Not `programs.test.mjs`: the coordinator adds the entry after WP1 and WP2 merge, since it passes on our Wine only with both | the same stdout and exit code under native Wine 11 here and on windows-2025 in CI |
 | WP4: the conformance runner and CI (merged, `0029e38`) | builder | after WP3 merges (they share `catalog.mjs` and `prepare.sh`) | decision 8: `tests/conformance/*`, the shared environment module with `tests/sevenzip/matrix.mjs`, `catalog.mjs --tests`, `prepare.sh`, `run-wine.mjs`'s exit, `wine-unix.yml`'s conformance and record jobs, unit tests in `tests/node/`, `docs/dev/commands.md` | a full local run of both exes on the port as it is (the "before" table and its times); the workflow steps run locally with stub tools; CI green |
-| WP5: triage | deep-worker | after WP1, WP2 and WP4 merge and the lock bump | the owner's decision: the first full table (status and cause per unit); fixes through `/diverge`, each from a failing check | the table in this note; each in-scope cause fixed or recorded with its reason |
-| Cleanup (trial 8) | `/simplify` reviewers, a builder | after WP5 | the milestone's added and changed code | each finding applied, or skipped with its reason |
+| WP5: triage (merged, `ab49203`; the coordinator's doc commit `427bdbe` and citation fix `a5655c5`) | deep-worker | after WP1, WP2 and WP4 merge and the lock bump | the owner's decision: the first full table (status and cause per unit); fixes through `/diverge`, each from a failing check | the table in this note; each in-scope cause fixed or recorded with its reason |
+| WP6: `sync`'s memory | deep-worker (WP5's agent, resumed) | after WP5's merge | decision 9: kernel32 `sync` grows to 12 GB and is killed ("After WP5" below), a crash on a Phase 2 path; the cause found and fixed from a failing check, in `native/wine/**` or `runtime/src/wine/**` | `sync` ends at its Phase 4 stop with its memory bounded; `test:wine`, `test:node`, the 7-Zip matrix and both exes |
+| Cleanup (trial 8) | `/simplify` reviewers, a builder | after WP6 | the milestone's added and changed code | each finding applied, or skipped with its reason |
 
 - **Hand-offs:** WP1 and WP4 may both touch `wine-process.mjs`; the coordinator resolves the merge. If WP1's checks need a fault program of their own, it is built through `prepare.sh` after WP3's merge.
 - **Order:** the contracts; WP1, WP2 and WP3 in parallel; WP4 after WP3's merge. After WP1-WP3 merge, the coordinator checks l2_seh on our Wine (a miss goes back to WP1 or to a `/diverge` run), pushes so `wine-unix.yml` publishes, and bumps `tests/targets/wine-unix.lock` after a whole green run. WP5's brief comes from the first full table. Then the cleanup pass (trial 8) and `/milestone-close`.
@@ -1339,6 +1340,7 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 - **After the container restart** (2026-11-28, about 19:00 UTC; the disk survived): the resume plan at 251k (segment 2), compacted at once to 111k (segment 3).
 - **WP1-WP3 merged and pushed** (`092c2c0`): 198k tokens (segment 3: 69 requests, mean 164k, max 198k, 11.2M cache reads).
 - **WP4 merged** (`0029e38`, with the first conformance table): 298k tokens (segment 3: 135 requests, mean 205k, max 298k, 27.5M cache reads). WP5 is briefed and launched, then a compaction is asked for (trial 6).
+- **WP5 merged** (`ab49203`, with the after table): 289k tokens (segment 4: 76 requests, mean 205k, max 289k, 15.3M cache reads). A compaction is asked for (trial 6).
 
 ### Decided while writing the contracts (2026-11-28)
 - **The store check's site:** site 2 of `$fault`'s status, which only the store checks use, now means `FAULT_CODE_WRITE` (the plan said "site kind 3"; the number is WP2's, the exit is the contract). `translator.md`, "Memory checks".
@@ -1355,6 +1357,7 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
   - Windows sets `ExceptionFlags` 0x80 (`EXCEPTION_SOFTWARE_ORIGINATE`) on the records `RaiseException` makes, and Wine 11 doesn't: its `RaiseException` keeps only `EXCEPTION_NONCONTINUABLE` (`kernelbase/debug.c` L395), though `winnt.h` defines the flag (L2386). So `l2_seh`'s handler and top filter mask the bit before printing. The difference is Wine's, not the port's.
   - A call that is the last instruction before a function's epilogue leaves a return address that the x64 unwinder reads as inside the epilogue, and it then calls no handler for that frame. `term_call` has a `nop` after its call, as compilers emit one there.
 
+- **WP5:** two rules the contract didn't have, added before the merge in `427bdbe`: a request to a killed thread's pipe ends the thread, as the native `EPIPE` does (`wine-unix.md` section 7), and a trailing slash after a file is `ENOTDIR` (section 8). "Risks" gains the starvation of a thread that never waits (kernel32 `pipe`). One citation was off by two lines (`server/thread.c` L1626 for L1628), fixed in `a5655c5`. WP5's fix lets kernel32 `sync` run past its old loud stop, and it then grows by about 65 MB/s: at `--jobs 4` the kernel killed it at 12.3 GB after 170 s, while WP5's run saw it reach `NtCreateUserProcess` at 189 s and the kernel kill `pipe`. So the unit's status depends on memory, and WP6 fixes it.
 - **WP4:** nothing differs from the contract. Beyond it: `build`'s catalog gate runs with `--tests`, so the `conformance` job's catalog comes from `build` like the rest of its inputs; the test exes are lazy entries of the boot set; `conformance` has `timeout-minutes: 180`, not yet measured on CI's runner. The Unix side CI published from `092c2c0` is byte-identical to the local build.
 
 ### The first conformance table (2026-11-29, `0029e38`)
@@ -1370,6 +1373,20 @@ The units not ok, by cause (`cause` from the results files; failures / checks ex
 - **Outside M5 by decision 6, Phase 4:** ntdll `exception` (nonzero debug registers in `NtSetContextThread`); ntdll `virtual` (a store on a write-watch page).
 - **Ending early or hanging on a Phase 2 path,** WP5's first: kernel32 `heap` (crashed: "memory access out of bounds", a wasm trap), `pipe` (timeout at 300 s), `sync` (loud stop: a request in no server thread's request pipe), `thread` (loud stop: `get_thread_ldt_entry`), `loader` (loud stop: secur32's Unix library).
 - **Failed checks where native Wine 11 has none,** WP5's next: kernel32 `change` 82 / 320, `drive` 16 / 126, `file` 50 / 571,281, `mailslot` 1 / 126, `module` 6 / 851, `profile` 3 / 578, `time` 6 / 2,358, `volume` 74 / 382; ntdll `change` 26 / 82, `directory` 6 / 6,851, `file` 197 / 2,917, `om` 125 / 7,900, `path` 4 / 989, `reg` 6 / 4,072, `time` 11 / 10,657 (native Wine 11: 1).
+
+### After WP5 (2026-11-29, `ab49203`)
+Run locally on the merged head, `--jobs 4`: kernel32 322 s, ntdll 23 s. CI's run of the first table (`wine-unix.yml` run 46312832505 on `1826edd`, its `conformance` job 6.5 minutes against `timeout-minutes: 180`) gave the same unit statuses as the local one, with one kernel32 check more failed.
+
+| exe | units ok / listed | checks passed / executed | vs windows-2025 (ok in both / ok there) | vs wine-11.0-native |
+|---|---|---|---|---|
+| kernel32_test.exe | 11 / 33 (33.3 %) | 3,530,862 / 3,531,189 (100.0 %) | 9 / 24 (37.5 %) | 11 / 31 (35.5 %) |
+| ntdll_test.exe | 11 / 26 (42.3 %) | 4,558,787 / 4,559,183 (100.0 %) | 10 / 15 (66.7 %) | 11 / 23 (47.8 %) |
+
+Across the three local runs, kernel32 `time` fails 6 or 7 checks and ntdll `time` 10 or 11 (timing), and the unit the kernel kills for memory is `sync` or `pipe`. Each unit's outcome:
+- **Fixed:** kernel32 `thread` (`get_thread_ldt_entry`; it now runs 897 checks, 3 failing, to `NtCreateUserProcess`); kernel32 `sync` (the killed thread's request; it now runs to `NtCreateUserProcess`, but see WP6); ntdll `path` (the trailing slash; ok).
+- **Recorded, decision 6:** kernel32 `heap` (`LocalLock(0xffffffffdeadbee0)` is a wasm out-of-bounds trap); bad guest pointers that don't fault (`handle_syscall_fault`, `sx.c` L2205-2243) in ntdll `om`, `reg` and `time`, kernel32 `time`'s two cycle-time checks and part of ntdll `file`. WP5's option: a host-region pass limited to below the current break would catch a few more bad buffers (section 6).
+- **Recorded, a contract change first** (the owner decides, below): kernel32 `pipe` hangs because a thread polls `PeekNamedPipe` in a loop (`dlls/kernel32/tests/pipe.c` L1210) and green threads switch only at a wait (`wine-unix.md`, "Risks"; a fix is a yield every N syscalls in section 9); kernel32 `module` fails 6 checks for want of `\KnownDlls`: a known DLL loads from system32 even when the search is limited to the application or user directories (`module.c` L1930-1956; M4's deferral says M5, with ranged lazy reads); kernel32 `profile` fails 3 because the boot set links only closure PE files from the prefix, so `drive_c/windows/win.ini` and `system.ini` are missing (`GetPrivateProfileIntA` on win.ini returns the default, `profile.c` L95-101); kernel32 `time` fails 4 because `tzres.dll` is outside the closure, so `GetTimeZoneInformation` keeps `@tzres.dll,-47168` (`time.c` L990-1008).
+- **Recorded, a missing subsystem:** a Unix library we don't build (kernel32 `loader`: secur32's, a loud stop by section 2; Wine answers `STATUS_DLL_NOT_FOUND` when its `dlopen` fails); no mount manager, which needs child processes (kernel32 `drive`, `volume`, `mailslot`, parts of both `file` units); MEMFS has no xattrs (DOS attributes, reparse points: ntdll `directory`, most of both `file` units), no hard links, and file times only to the millisecond; no file change notifications (both `change` units); `cmd.exe` and `regedit.exe` aren't in the boot set.
 
 ## M5 progress
 **Committed and pushed** on `claude/stoic-ride-hyjt1a`:
@@ -1392,13 +1409,17 @@ The units not ok, by cause (`cause` from the results files; failures / checks ex
   - the 7-Zip matrix 138 of 138 with the whole translated environment, in 68 s;
   - both exes give "The first conformance table" above, the same as WP4's run.
 
-**In progress (since 2026-11-29, about 21:36 UTC):** WP5, the triage (deep-worker), from its row and the first table, in its own worktree from `1826edd`; its WIP track is `m5-wp5-wip`.
+- `427bdbe`: the contract after WP5's report; `ab49203`: the merge of WP5; `a5655c5`: the citation fix. On the merged head: `native/wine/build.sh` with every gate, `test:wine` 69 of 69, `test:node` 74 of 74, the 7-Zip matrix 138 of 138 (65 s), and both exes as "After WP5" gives them.
 
-**Next:** WP5's merge, then the cleanup pass (trial 8) and `/milestone-close`.
+**In progress:** WP6, `sync`'s memory (WP5's agent, resumed), WIP track `m5-wp6-wip`.
+
+**The owner decides:** which of the four causes under "Recorded, a contract change first" M5 fixes (`pipe`'s yield, `\KnownDlls`, `win.ini` and `system.ini`, `tzres.dll`). Each gets the coordinator's contract commit before an agent starts.
+
+**Next:** WP6's merge and the owner's choice, then the cleanup pass (trial 8) and `/milestone-close`.
 
 **How to resume** (a fresh session, from `claude/stoic-ride-hyjt1a`'s head):
 1. Read this M5 section: decisions 6, 9 and 10, "Found at the merges", "The first conformance table", and the work-package table.
-2. **First look for WP5's track** (`git fetch origin m5-wp5-wip`). Finished work is reviewed against its row and merged; unfinished work is resumed by a new agent from its head (it merges the PR branch's head first). With no track, brief WP5 from its row and the first table:
+2. **WP5 is merged. First look for WP6's track** (`git fetch origin m5-wp6-wip`), and brief WP6 from its row if there is none. The steps below were WP5's and serve WP6 the same way. Finished work is reviewed against its row and merged; unfinished work is resumed by a new agent from its head (it merges the PR branch's head first). With no track, brief WP5 from its row and the first table:
    - first reset the worktree to the PR branch's head (`git fetch origin claude/stoic-ride-hyjt1a && git reset --hard FETCH_HEAD`);
    - scope (decision 9): port defects on Phase 2's paths. The Phase 4 and decision-6 units are tracked, not fixed;
    - order: first the units that end early or hang, then the failed checks native Wine 11 doesn't have;
@@ -1518,19 +1539,19 @@ The units not ok, by cause (`cause` from the results files; failures / checks ex
 - **M3's, for M4:**
   - no `\KnownDlls`: the wineboot skip creates none, so a KnownDll in a program's own directory would win over system32's (`wine-unix.md`, section 8);
   - no test checks `depth` across a switch between threads (done in M4: WP1's `switch_two_threads`);
-  - the loud stops that M4 and M5 remove: APCs, the six syscall stubs, a raw `syscall`, `EXIT_FAULT`, and translated stores to code (Phase 4);
+  - the loud stops that M4 and M5 remove: APCs, the six syscall stubs, a raw `syscall`, `EXIT_FAULT`, and translated stores to code (Phase 4). M4 removed the APCs' stop, and M5 the stubs' and `EXIT_FAULT`'s; a raw `syscall` and stores to writable code stay (M5's decision 6);
   - WP1's three open questions (under "Resumed (2026-11-20)") never came up: no divergence pointed at them.
 - **M4's, for M5 and later:**
   - `sleep_ns` (`green.c`) returns EINTR, with no time left, when a wait timed out and a signal handler then ran before the thread resumed; Linux returns 0 there. No Wine caller acts on it: `unix/file.c` L4543, `unix/server.c` L1428 and `server/request.c` L753 ignore `usleep`'s result, and `NtDelayExecution` reads the clock again after an EINTR (`unix/sync.c` L2463). A fix comes with a harness check that orders the timeout before the signal (the close's code review);
-  - a SIGQUIT sent to a thread before its `init_thread` returns 0, as natively, but the thread's later start would stop loudly in the in-process server instead of meeting EPIPE. It takes a `TerminateThread` right after `CreateThread`, before the new thread first runs (WP1's open point; WP4 fixes it only if a check reaches it);
+  - a SIGQUIT sent to a thread before its `init_thread` returns 0, as natively, but the thread's later start would stop loudly in the in-process server instead of meeting EPIPE. It takes a `TerminateThread` right after `CreateThread`, before the new thread first runs (WP1's open point; WP4 fixes it only if a check reaches it). Fixed in M5 by WP5: kernel32's `sync` unit reached it, and the thread now ends through `abort_thread(0)`, as with the native `EPIPE` (`wine-unix.md` section 7; the `kill_before_start` check);
   - `KeUserModeCallback` stops loudly from `signal_wasm64.c`, beside `NtCallbackReturn` (deferred, decision 12);
   - `7z b` prints a CPU usage of 0 %, where native prints 99 %. Wine's `ProcessTimes` reads `times()` (`unix/process.c` L1241-1249), and Emscripten's `times()` returns zeros. The tracked rating (the Tot line's last column) doesn't use it. Fixing it needs a decision on where CPU time comes from, for example the green scheduler's time on the CPU per thread; it isn't in M4's done-when;
-  - no test drives a NULL access or a store into code in a Wine process: the run loop's loud stop on `EXIT_FAULT` and on a store-check hit (`run.c`) is untested since Phase 1's `memory-checks.test.mjs` went with the shim. The translator's side is tested in Rust (`spike.rs`, `memory_checks_fault`). M5 raises both as access violations and tests that;
+  - no test drives a NULL access or a store into code in a Wine process: the run loop's loud stop on `EXIT_FAULT` and on a store-check hit (`run.c`) is untested since Phase 1's `memory-checks.test.mjs` went with the shim. The translator's side is tested in Rust (`spike.rs`, `memory_checks_fault`). M5 raises both as access violations and tests that. Done in M5: `l2_seh` on our Wine (`programs.test.mjs`) makes NULL reads, writes and calls and a store into its own `.text`, and the `exception` harness checks each kind's record;
   - no check reaches SIGUSR1 on a unix call's frame. `usr1_handler` clears the frame's incomplete mark and sets EFLAGS to 0x200, as Wine does (`sx.c` L2640-2645, `wine-unix.md` section 9), but no check suspends a thread inside a unix call.
 - **M3's, for M5** (the code review; each is harmless while every fault stops loudly):
-  - the rep-range store check walks every page from the range's low end to its high end with no bound, so a garbage RCX loops for a long time, or reads past the page-state table, before the store faults (`emit.rs`, `page_range_check`). Bound it at the table's end with a translator test;
-  - `run-wine.mjs` reports Wine's own `exit()`/`_exit()` (an `ExitStatus` rejection, `abort_thread`'s ends included) as a stop with exit code 1, not with that status;
-  - `tw_translate` links the module and marks its pages before it checks that rip has a block, so a failed translation leaves a module and `PAGE_CODE` behind.
+  - the rep-range store check walks every page from the range's low end to its high end with no bound, so a garbage RCX loops for a long time, or reads past the page-state table, before the store faults (`emit.rs`, `page_range_check`). Bound it at the table's end with a translator test. Fixed in M5 by WP2: pages at or above 16 GiB count as marked, and a huge RCX ends promptly with the 16 GiB fault;
+  - `run-wine.mjs` reports Wine's own `exit()`/`_exit()` (an `ExitStatus` rejection, `abort_thread`'s ends included) as a stop with exit code 1, not with that status. Fixed in M5 by WP4 (`statusOfExit`);
+  - `tw_translate` links the module and marks its pages before it checks that rip has a block, so a failed translation leaves a module and `PAGE_CODE` behind. Fixed in M5 by WP1: a translation with no block at rip links nothing and marks no page (`host.test.mjs`).
 - **M3's, other:**
   - a Wine fixme at every start, "get_device_info device info not properly supported on this platform": our build defines no `linux`, so a directory takes the other-platform branch (`unix/file.c` L7308-7311). Only the line differs from native;
   - l2_float's run-time translations are 15 or 16 between runs;
@@ -1553,7 +1574,7 @@ The units not ok, by cause (`cause` from the results files; failures / checks ex
 
 ## Next step: M5, "Exceptions and conformance tracked", in a new session
 
-**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP4 are merged, the first conformance table is recorded, WP5 is running, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
+**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP5 are merged, the conformance table after WP5 is recorded, WP6 (`sync`'s memory) is running, the owner chooses which contract-first causes M5 fixes, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
 
 **M4 is done: the 7-Zip matrix gives 138 of 138 on Wine, CoreMark validates, both benchmarks are tracked on Wine, win32u loads, guest threads are green threads, and the shim is deleted.** Its draft PR, "[Phase 2] Console programs on Wine", waits for the owner's review and merge. It asks for a human review of `signal_wasm64.c`, `green.c` and `green_pthread.c`. M5 starts from `main` after it.
 
