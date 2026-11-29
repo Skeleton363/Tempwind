@@ -1336,6 +1336,8 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 - **At the plan's approval:** 396k tokens; segment 0, 47 requests, mean 258k, max 396k, 11.8M cache reads. The planning stretch: $14.17 and 35.7M cache reads (`get_session`), 27.2M of them the four agents' (the Plan review 18.9M). A compaction is asked for at once.
 - **Contracts pushed** (`3ecd685`, after the owner's `/compact`): 269k tokens, segment 1.
 - **WP1-WP3 launched** (after the pause; the plan's resume approved): 327k tokens at the launch (segment 1: 118 requests, mean 212k, max 329k, 24.5M cache reads). Compacted at once: 105k (segment 2).
+- **After the container restart** (2026-11-28, about 19:00 UTC; the disk survived): the resume plan at 251k (segment 2), compacted at once to 111k (segment 3).
+- **WP1-WP3 merged and pushed** (`092c2c0`): 198k tokens (segment 3: 69 requests, mean 164k, max 198k, 11.2M cache reads).
 
 ### Decided while writing the contracts (2026-11-28)
 - **The store check's site:** site 2 of `$fault`'s status, which only the store checks use, now means `FAULT_CODE_WRITE` (the plan said "site kind 3"; the number is WP2's, the exit is the contract). `translator.md`, "Memory checks".
@@ -1367,7 +1369,9 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
   - `test:wine` 68 of 68. It had 62 at M4's close: the 6 `exception` tests, the `tw_translate` test and `l2_seh` were added, and the two stub loud-stop tests became checks in `syscall`'s pass;
   - `test:node` 66 of 66.
 
-**Next:** WP4, the conformance runner and CI (builder), from its row; its WIP track is `m5-wp4-wip`. Then the `wine-unix.lock` bump after a whole green `wine-unix.yml` run on the pushed head, WP5 from the first full table, the cleanup pass and `/milestone-close`, as "Order" above says.
+**In progress (since 2026-11-29, about 21:10 UTC):** WP4, the conformance runner and CI (builder), from its row, in its own worktree from `092c2c0`; its WIP track is `m5-wp4-wip`.
+
+**Next:** WP4's merge. Then the `wine-unix.lock` bump after a whole green `wine-unix.yml` run on the pushed head, WP5 from the first full table, the cleanup pass and `/milestone-close`, as "Order" above says.
 
 **How to resume** (a fresh session, from `claude/stoic-ride-hyjt1a`'s head):
 1. Read this M5 section (decisions, "Decided while writing the contracts", "Found at the merges", the work-package table), then the contract sections WP4's row names: `wine-build.md`, "Conformance baselines" and "Conformance runs (M5)", and `wine-unix.md` section 8.
@@ -1520,7 +1524,7 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 
 ## Next step: M5, "Exceptions and conformance tracked", in a new session
 
-**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP3 are merged, WP4 is next, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
+**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP3 are merged, WP4 is running, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
 
 **M4 is done: the 7-Zip matrix gives 138 of 138 on Wine, CoreMark validates, both benchmarks are tracked on Wine, win32u loads, guest threads are green threads, and the shim is deleted.** Its draft PR, "[Phase 2] Console programs on Wine", waits for the owner's review and merge. It asks for a human review of `signal_wasm64.c`, `green.c` and `green_pthread.c`. M5 starts from `main` after it.
 
