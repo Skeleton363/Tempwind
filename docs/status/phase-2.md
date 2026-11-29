@@ -1286,7 +1286,7 @@ Session 5 started fresh from M4's hand-off, on `claude/stoic-ride-hyjt1a` from `
 
 ### Decisions taken when planning M5 (2026-11-28)
 **The owner's:**
-- **Conformance fixes cover port defects only.** WP5 fixes what ends a unit early or hangs because our port is wrong on a path Phase 2 covers: a crash, a hang, a wrong loud stop, or a wrong result from a syscall we implement. Each fix starts from a failing check. `KeUserModeCallback` and `\KnownDlls` come in if a unit needs them (M4's decision). Units blocked by later-phase features (child processes, rewritten code, debug registers, raw `syscall`, guard pages) are recorded with their cause.
+- **Conformance fixes cover port defects only.** WP5 fixes what ends a unit early or hangs because our port is wrong on a path Phase 2 covers: a crash, a hang, a wrong loud stop, or a wrong result from a syscall we implement. Each fix starts from a failing check. `KeUserModeCallback` and `\KnownDlls` come in if a unit needs them (M4's decision). Units blocked by later-phase features (child processes, rewritten code, debug registers, raw `syscall`, guard pages) are recorded with their cause. **The owner's choice after WP5 (2026-11-29):** M5 also fixes the four causes that need a contract change first: `pipe`'s yield, `\KnownDlls` with ranged lazy reads, the prefix's `win.ini` and `system.ini`, and `tzres.dll` ("After WP5"). Each gets the coordinator's contract commit before an agent starts.
 
 **Ours** (each becomes a contract line with its Wine citation; `sx.c` is `dlls/ntdll/unix/signal_x86_64.c`):
 1. **One frame writer, two entries** (`signal_wasm64.c`):
@@ -1413,9 +1413,9 @@ Across the three local runs, kernel32 `time` fails 6 or 7 checks and ntdll `time
 
 **In progress:** WP6, `sync`'s memory (WP5's agent, resumed), WIP track `m5-wp6-wip`.
 
-**The owner decides:** which of the four causes under "Recorded, a contract change first" M5 fixes (`pipe`'s yield, `\KnownDlls`, `win.ini` and `system.ini`, `tzres.dll`). Each gets the coordinator's contract commit before an agent starts.
+**Chosen by the owner (2026-11-29):** all four causes under "Recorded, a contract change first": `pipe`'s yield, `\KnownDlls` with ranged lazy reads, `win.ini` and `system.ini`, and `tzres.dll`. The coordinator commits their contracts, then briefs WP7.
 
-**Next:** WP6's merge and the owner's choice, then the cleanup pass (trial 8) and `/milestone-close`.
+**Next:** the contracts for the owner's four, WP7, WP6's merge, then the cleanup pass (trial 8) and `/milestone-close`.
 
 **How to resume** (a fresh session, from `claude/stoic-ride-hyjt1a`'s head):
 1. Read this M5 section: decisions 6, 9 and 10, "Found at the merges", "The first conformance table", and the work-package table.
@@ -1574,7 +1574,7 @@ Across the three local runs, kernel32 `time` fails 6 or 7 checks and ntdll `time
 
 ## Next step: M5, "Exceptions and conformance tracked", in a new session
 
-**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP5 are merged, the conformance table after WP5 is recorded, WP6 (`sync`'s memory) is running, the owner chooses which contract-first causes M5 fixes, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
+**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP5 are merged, the conformance table after WP5 is recorded, WP6 (`sync`'s memory) is running, the owner chose all four contract-first causes for M5, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
 
 **M4 is done: the 7-Zip matrix gives 138 of 138 on Wine, CoreMark validates, both benchmarks are tracked on Wine, win32u loads, guest threads are green threads, and the shim is deleted.** Its draft PR, "[Phase 2] Console programs on Wine", waits for the owner's review and merge. It asks for a human review of `signal_wasm64.c`, `green.c` and `green_pthread.c`. M5 starts from `main` after it.
 
