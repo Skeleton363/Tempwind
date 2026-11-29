@@ -1324,7 +1324,7 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 | WP1: the raise path (merged, `0e7afa9`; the coordinator's doc fix `66333e5` and comment fix `b50d79d`) | deep-worker | after the contracts | decisions 1, 2 and 4, and `tw_translate`'s order: `signal_wasm64.c`, `run.c`, `gen-syscalls.mjs`, `tempwind_private.h`, `native/wine/tests/exception.c` (new) and `syscall.c` (`stub_stops` L262, `table1_stub_stops` L540), `tests/wine/exception.test.mjs` (new) and `syscall.test.mjs` (L42, L48), `runtime/src/wine/wine-process.mjs` (L184) | the `exception` checks: the layout's offsets, each kind's record, the first chance, a stub's record, the unhandled end with the code; the stub checks converted; `test:wine` green |
 | WP2: the translator (merged, `49be8a2`; the closure's count in `66333e5`) | deep-worker | after the contracts, in parallel | decision 3: `crates/x64wasm/**` (`emit.rs`'s sites L853 and L896, `$fault` L759-786), `crates/x64wasm/tests/store_check.rs` (L92-214), `crates/testkit/tests/spike.rs` (L143, L182-195) | Rust tests for int3, the store fault's kind and address (single, straddling, `rep` in both directions) and the `rep` bound, failing on today's code; the old tests converted; L5 snapshots reviewed; replay 100 %; census `--check` |
 | WP3: l2_seh (merged, `d7cc964`) | builder | after the contracts, in parallel | decision 7: `tests/native/l2_seh.c`, `.expected`, `.exitcode`; `tests/native/build.sh` and its sha256 line; `ci.yml`'s census list (L94-97), `l2-exes` artifact (L196-201) and Windows loop (L259); `tests/wine/prepare.sh`'s copy line (L113); `catalog.mjs` PROGRAMS. Not `programs.test.mjs`: the coordinator adds the entry after WP1 and WP2 merge, since it passes on our Wine only with both | the same stdout and exit code under native Wine 11 here and on windows-2025 in CI |
-| WP4: the conformance runner and CI | builder | after WP3 merges (they share `catalog.mjs` and `prepare.sh`) | decision 8: `tests/conformance/*`, the shared environment module with `tests/sevenzip/matrix.mjs`, `catalog.mjs --tests`, `prepare.sh`, `run-wine.mjs`'s exit, `wine-unix.yml`'s conformance and record jobs, unit tests in `tests/node/`, `docs/dev/commands.md` | a full local run of both exes on the port as it is (the "before" table and its times); the workflow steps run locally with stub tools; CI green |
+| WP4: the conformance runner and CI (merged, `0029e38`) | builder | after WP3 merges (they share `catalog.mjs` and `prepare.sh`) | decision 8: `tests/conformance/*`, the shared environment module with `tests/sevenzip/matrix.mjs`, `catalog.mjs --tests`, `prepare.sh`, `run-wine.mjs`'s exit, `wine-unix.yml`'s conformance and record jobs, unit tests in `tests/node/`, `docs/dev/commands.md` | a full local run of both exes on the port as it is (the "before" table and its times); the workflow steps run locally with stub tools; CI green |
 | WP5: triage | deep-worker | after WP1, WP2 and WP4 merge and the lock bump | the owner's decision: the first full table (status and cause per unit); fixes through `/diverge`, each from a failing check | the table in this note; each in-scope cause fixed or recorded with its reason |
 | Cleanup (trial 8) | `/simplify` reviewers, a builder | after WP5 | the milestone's added and changed code | each finding applied, or skipped with its reason |
 
@@ -1338,6 +1338,7 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 - **WP1-WP3 launched** (after the pause; the plan's resume approved): 327k tokens at the launch (segment 1: 118 requests, mean 212k, max 329k, 24.5M cache reads). Compacted at once: 105k (segment 2).
 - **After the container restart** (2026-11-28, about 19:00 UTC; the disk survived): the resume plan at 251k (segment 2), compacted at once to 111k (segment 3).
 - **WP1-WP3 merged and pushed** (`092c2c0`): 198k tokens (segment 3: 69 requests, mean 164k, max 198k, 11.2M cache reads).
+- **WP4 merged** (`0029e38`, with the first conformance table): 298k tokens (segment 3: 135 requests, mean 205k, max 298k, 27.5M cache reads). WP5 is briefed and launched, then a compaction is asked for (trial 6).
 
 ### Decided while writing the contracts (2026-11-28)
 - **The store check's site:** site 2 of `$fault`'s status, which only the store checks use, now means `FAULT_CODE_WRITE` (the plan said "site kind 3"; the number is WP2's, the exit is the contract). `translator.md`, "Memory checks".
@@ -1354,6 +1355,22 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
   - Windows sets `ExceptionFlags` 0x80 (`EXCEPTION_SOFTWARE_ORIGINATE`) on the records `RaiseException` makes, and Wine 11 doesn't: its `RaiseException` keeps only `EXCEPTION_NONCONTINUABLE` (`kernelbase/debug.c` L395), though `winnt.h` defines the flag (L2386). So `l2_seh`'s handler and top filter mask the bit before printing. The difference is Wine's, not the port's.
   - A call that is the last instruction before a function's epilogue leaves a return address that the x64 unwinder reads as inside the epilogue, and it then calls no handler for that frame. `term_call` has a `nop` after its call, as compilers emit one there.
 
+- **WP4:** nothing differs from the contract. Beyond it: `build`'s catalog gate runs with `--tests`, so the `conformance` job's catalog comes from `build` like the rest of its inputs; the test exes are lazy entries of the boot set; `conformance` has `timeout-minutes: 180`, not yet measured on CI's runner. The Unix side CI published from `092c2c0` is byte-identical to the local build.
+
+### The first conformance table (2026-11-29, `0029e38`)
+Run locally on the merged port, `--jobs 4` on 4 cores: ntdll 23 s, kernel32 322 s. Every unit had the same status in WP4's earlier run.
+
+| exe | units ok / listed | checks passed / executed | vs windows-2025 (ok in both / ok there) | vs wine-11.0-native |
+|---|---|---|---|---|
+| kernel32_test.exe | 11 / 33 (33.3 %) | 3,529,969 / 3,530,292 (100.0 %) | 9 / 24 (37.5 %) | 11 / 31 (35.5 %) |
+| ntdll_test.exe | 10 / 26 (38.5 %) | 4,558,782 / 4,559,183 (100.0 %) | 9 / 15 (60.0 %) | 10 / 23 (43.5 %) |
+
+The units not ok, by cause (`cause` from the results files; failures / checks executed):
+- **Child processes and explorer, Phase 4** (`NtCreateUserProcess`'s loud stop; tracked, not fixed): kernel32 `actctx`, `atom` (explorer.exe), `console` (conhost.exe), `debugger` (after 271 s), `fiber`, `process` (winver.exe), `toolhelp`, `version`, `virtual`; ntdll `atom` and `rtl` (explorer.exe), `info`, `pipe`, `sync`, `thread`, `wow64` (a syswow64 program). `console` and `process` fail on native Wine 11 too (1 and 48 failures).
+- **Outside M5 by decision 6, Phase 4:** ntdll `exception` (nonzero debug registers in `NtSetContextThread`); ntdll `virtual` (a store on a write-watch page).
+- **Ending early or hanging on a Phase 2 path,** WP5's first: kernel32 `heap` (crashed: "memory access out of bounds", a wasm trap), `pipe` (timeout at 300 s), `sync` (loud stop: a request in no server thread's request pipe), `thread` (loud stop: `get_thread_ldt_entry`), `loader` (loud stop: secur32's Unix library).
+- **Failed checks where native Wine 11 has none,** WP5's next: kernel32 `change` 82 / 320, `drive` 16 / 126, `file` 50 / 571,281, `mailslot` 1 / 126, `module` 6 / 851, `profile` 3 / 578, `time` 6 / 2,358, `volume` 74 / 382; ntdll `change` 26 / 82, `directory` 6 / 6,851, `file` 197 / 2,917, `om` 125 / 7,900, `path` 4 / 989, `reg` 6 / 4,072, `time` 11 / 10,657 (native Wine 11: 1).
+
 ## M5 progress
 **Committed and pushed** on `claude/stoic-ride-hyjt1a`:
 - `38fb21f`: the plan, the research pass (`docs/dev/research.md`, "2026-11-28") and the planning ledger lines;
@@ -1367,16 +1384,26 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
   - `cargo fmt`, `clippy` and `cargo test --workspace` pass: 260 tests, with the same 8 ignored as before M5;
   - replay 60,752 of 60,752, and the census covers 798 of 798 in-scope forms with `l2_seh` among the roots;
   - `test:wine` 68 of 68. It had 62 at M4's close: the 6 `exception` tests, the `tw_translate` test and `l2_seh` were added, and the two stub loud-stop tests became checks in `syscall`'s pass;
-  - `test:node` 66 of 66.
+  - `test:node` 66 of 66;
+- `0029e38`: the merge of WP4. `59586d1`: `wine-unix.lock` names `wine-unix-092c2c0`. `wine-unix.yml` run 46310673563 published it from `092c2c0`, green in every job: `build` with `test:wine` and `test:browser:wine`, the 7-Zip matrix, and `publish`. Its `wine-unix.wasm` is byte-identical to the local build;
+- the checkpoint after WP4, on the merged head:
+  - the catalog with `--tests` (85 modules, 279 MiB of wasm) compiles in V8;
+  - `test:node` 74 of 74, with WP4's 8 runner tests; `test:wine` 68 of 68;
+  - the 7-Zip matrix 138 of 138 with the whole translated environment, in 68 s;
+  - both exes give "The first conformance table" above, the same as WP4's run.
 
-**In progress (since 2026-11-29, about 21:10 UTC):** WP4, the conformance runner and CI (builder), from its row, in its own worktree from `092c2c0`; its WIP track is `m5-wp4-wip`.
-
-**Next:** WP4's merge. Then the `wine-unix.lock` bump after a whole green `wine-unix.yml` run on the pushed head, WP5 from the first full table, the cleanup pass and `/milestone-close`, as "Order" above says.
+**Next:** WP5, the triage (deep-worker), from its row and the first table; its WIP track is `m5-wp5-wip`. Then the cleanup pass (trial 8) and `/milestone-close`.
 
 **How to resume** (a fresh session, from `claude/stoic-ride-hyjt1a`'s head):
-1. Read this M5 section (decisions, "Decided while writing the contracts", "Found at the merges", the work-package table), then the contract sections WP4's row names: `wine-build.md`, "Conformance baselines" and "Conformance runs (M5)", and `wine-unix.md` section 8.
-2. **First look for WP4's track** (`git fetch origin m5-wp4-wip`). Finished work is reviewed against its row and merged; unfinished work is resumed by a new agent from its head (it merges the PR branch's head first). With no track, brief WP4 from its row: first reset the worktree to the PR branch's head (`git fetch origin claude/stoic-ride-hyjt1a && git reset --hard FETCH_HEAD`); the files it owns; its contract sections; the tests that decide "done"; WIP track `m5-wp4-wip`; convert every test that pins the old behavior, never delete it; report in about 150 words. Its inputs come from `tests/wine/prepare.sh --all --tests` without `--fetch` until `wine-unix.lock` names a Unix side built with WP1's raise path, since `--fetch` takes the Unix side from the lock.
-3. Then the lock bump, WP5, the cleanup pass and `/milestone-close`. Log each finished agent run in `docs/dev/agent-runs.jsonl`.
+1. Read this M5 section: decisions 6, 9 and 10, "Found at the merges", "The first conformance table", and the work-package table.
+2. **First look for WP5's track** (`git fetch origin m5-wp5-wip`). Finished work is reviewed against its row and merged; unfinished work is resumed by a new agent from its head (it merges the PR branch's head first). With no track, brief WP5 from its row and the first table:
+   - first reset the worktree to the PR branch's head (`git fetch origin claude/stoic-ride-hyjt1a && git reset --hard FETCH_HEAD`);
+   - scope (decision 9): port defects on Phase 2's paths. The Phase 4 and decision-6 units are tracked, not fixed;
+   - order: first the units that end early or hang, then the failed checks native Wine 11 doesn't have;
+   - each fix starts from a failing check, with `/diverge` against native Wine 11. Translator defects go to the coordinator with a failing test first;
+   - WIP track `m5-wp5-wip`; convert every test that pins the old behavior, never delete it; report in about 150 words.
+   - Inputs: `tests/wine/prepare.sh --fetch --all --tests`, since the lock names `wine-unix-092c2c0`; then `native/wine/build.sh` after each change to the Unix side.
+3. Then the cleanup pass (trial 8) and `/milestone-close`. Log each finished agent run in `docs/dev/agent-runs.jsonl`.
 
 ## What works
 
@@ -1524,7 +1551,7 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 
 ## Next step: M5, "Exceptions and conformance tracked", in a new session
 
-**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP3 are merged, WP4 is running, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
+**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP4 are merged, the first conformance table is recorded, WP5 is next, and "M5 progress" says how to resume. The rest of this section is M4's hand-off.
 
 **M4 is done: the 7-Zip matrix gives 138 of 138 on Wine, CoreMark validates, both benchmarks are tracked on Wine, win32u loads, guest threads are green threads, and the shim is deleted.** Its draft PR, "[Phase 2] Console programs on Wine", waits for the owner's review and merge. It asks for a human review of `signal_wasm64.c`, `green.c` and `green_pthread.c`. M5 starts from `main` after it.
 
@@ -1543,7 +1570,7 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 
 **Inputs** (a fresh container):
 - `scripts/apt-install.sh zstd gcc-mingw-w64-x86-64` and `tools/start-dockerd.sh`;
-- `tests/wine/prepare.sh --fetch --all` for `target/wine`, from the `wine-unix.lock` release (`wine-unix-2aee661`) and `wine.lock` (`wine-4c6ec0d`); without `--fetch` it builds the Unix side locally. It also fetches `7zz.exe` and `coremark.exe` into `target/wine`;
+- `tests/wine/prepare.sh --fetch --all` for `target/wine`, from the `wine-unix.lock` release (`wine-unix-092c2c0` since M5's bump; M4's was `wine-unix-2aee661`) and `wine.lock` (`wine-4c6ec0d`); without `--fetch` it builds the Unix side locally. It also fetches `7zz.exe` and `coremark.exe` into `target/wine`;
 - for `test:node`: `cargo run -q -p testkit --release -- spike --out target/spike`, `tests/pe/build.sh` and `tests/pe/prepare.sh`, `tests/native/build.sh` and `tests/native/prepare.sh`;
 - `native/spike/boundary/build.sh` for `test:browser`;
 - `scripts/fetch-artifact.sh "$(cat tests/targets/targets.lock)" 7zz.exe target/targets` (and `coremark.exe`) for the matrix and the census. The benchmarks' native side needs `wine64`, or `--wine target/wine/native/opt/wine-11.0/bin/wine`.
