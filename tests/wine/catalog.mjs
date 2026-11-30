@@ -12,11 +12,16 @@
 // catalog/<file>.plan.json, and boot-set.json. By default the catalog holds the
 // modules the test programs load (closure.json's "roots"); --all holds the
 // whole closure. Needs closure.json, rebased/ (pe-rebase) and the programs.
+// The resource DLLs (RESOURCE_DLLS; wine-build.md, "Resource DLLs (M5)"),
+// which the closure misses, join the boot set as lazy files from pe/,
+// unchanged, and the catalog as data entries; each must be data only.
 //
 // --check: compiles every module catalog.json lists with the synchronous
 // `new WebAssembly.Module` (the translation gate); a failure names the file.
-// With --all it also fails if the catalog lacks a closure file. It also fails
-// when prefix.json is missing or differs from a fresh walk of wine-prefix/.
+// With --all it also fails if the catalog lacks a closure file or a resource
+// DLL's data entry. It also fails when a data entry differs from its file or
+// the file has code, and when prefix.json is missing or differs from a fresh
+// walk of wine-prefix/.
 //
 // prefix.json: the prefix as made, listed for the browser host, which can't
 // walk wine-prefix/ (wine-build.md, "Layout under target/wine"). Written next
@@ -32,10 +37,17 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 export const PROGRAMS = ['hello.exe', 'l2_int.exe', 'l2_crt.exe', 'l2_float.exe', 'basic.exe', 'l2_threads.exe', 'l2_suspend.exe', 'l2_seh.exe', '7zz.exe', 'coremark.exe'];
 /** The conformance test executables of the wine.lock release, under pe/tests/ (`--tests`; wine-build.md, "Conformance runs (M5)"). */
 export const TEST_EXES = ['kernel32_test.exe', 'ntdll_test.exe'];
+/**
+ * PE files kernelbase loads only as data, outside the closure (wine-build.md, "Resource DLLs (M5)"):
+ * lazy files of the boot set from pe/, unrebased, with a data entry in the catalog.
+ */
+export const RESOURCE_DLLS = ['tzres.dll'];
 export const OPTIONS = ['--shared', '--null-check', '--store-check'];
 const MEMFS_LIB = '/wine/lib/wine/x86_64-windows';
 const MEMFS_DATA = '/wine/share/wine';
 const SKIP = new Set(['apisetschema.dll']);
+/** IMAGE_SCN_CNT_CODE and IMAGE_SCN_MEM_EXECUTE (PE/COFF, "Section Flags"). */
+const SCN_CODE = 0x00000020 | 0x20000000;
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const hex = (n) => '0x' + n.toString(16);
@@ -46,6 +58,20 @@ export function imageBase(bytes, name) {
   const pe = dv.getUint32(0x3c, true);
   if (bytes[0] !== 0x4d || bytes[1] !== 0x5a || dv.getUint32(pe, true) !== 0x4550) throw new Error(`${name}: not a PE file`);
   return dv.getBigUint64(pe + 24 + 24, true);
+}
+
+/** The sections of a PE file that hold code or are executable, by name (empty: data only). */
+export function codeSections(bytes, name) {
+  imageBase(bytes, name);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const pe = dv.getUint32(0x3c, true);
+  const count = dv.getUint16(pe + 6, true);
+  let sec = pe + 24 + dv.getUint16(pe + 20, true);
+  const code = [];
+  for (let i = 0; i < count; i++, sec += 40) {
+    if (dv.getUint32(sec + 36, true) & SCN_CODE) code.push(new TextDecoder().decode(bytes.subarray(sec, sec + 8)).replace(/\0+$/, ''));
+  }
+  return code;
 }
 
 function parseArgs(argv) {
@@ -95,7 +121,23 @@ export function plan(dir, all, tests = false) {
   const bootPrograms = PROGRAMS.map((p) => ({ path: `${prefixPath}/drive_c/tempwind/${p}`, source: p, lazy: false }));
   // The test exes are lazy: run-wine.mjs writes the one it runs, and no other process needs the other.
   const bootTests = testExes.map((p) => ({ path: `${prefixPath}/drive_c/tempwind/${p}`, source: `pe/tests/${p}`, lazy: true }));
-  return { closure, files, lib, boot: [...bootPe, ...bootData, ...bootPrograms, ...bootTests] };
+  // The resource DLLs: from the release's pe/ tree, unchanged, lazy, with a data entry each.
+  const resources = resourceFiles();
+  const bootResources = resources.map((r) => ({ path: r.memfs, source: r.source, lazy: true }));
+  return { closure, files, lib, resources, boot: [...bootPe, ...bootResources, ...bootData, ...bootPrograms, ...bootTests] };
+}
+
+/** The resource DLLs: their MEMFS paths in the PE dir and their sources in the release's pe/ tree. */
+export function resourceFiles() {
+  return RESOURCE_DLLS.map((name) => ({ name, memfs: `${MEMFS_LIB}/${name}`, source: `pe/lib/wine/x86_64-windows/${name}` }));
+}
+
+/** A resource DLL's data entry: its path, sha256 and own base; fails if the file has code. */
+export function dataEntry(dir, r) {
+  const bytes = readFileSync(join(dir, r.source));
+  const code = codeSections(bytes, r.name);
+  if (code.length) throw new Error(`${r.name}: a resource DLL must be data only, but has code in ${code.join(', ')}`);
+  return { path: r.memfs, sha256: sha256(bytes), base: hex(imageBase(bytes, r.name)), data: true };
 }
 
 function translate(cli, dir, entry, outDir) {
@@ -126,8 +168,9 @@ async function pool(items, jobs, fn) {
 
 async function build(a) {
   const { dir } = a;
-  const { closure, files, boot } = plan(dir, a.all, a.tests);
-  for (const f of files) if (!existsSync(join(dir, f.source))) throw new Error(`${f.name}: ${f.source} is missing in ${dir} (run tests/wine/prepare.sh)`);
+  const { closure, files, resources, boot } = plan(dir, a.all, a.tests);
+  for (const f of [...files, ...resources]) if (!existsSync(join(dir, f.source))) throw new Error(`${f.name}: ${f.source} is missing in ${dir} (run tests/wine/prepare.sh)`);
+  const dataEntries = resources.map((r) => dataEntry(dir, r));
   if (!existsSync(a.cli)) throw new Error(`${a.cli} is missing (cargo build --release -p x64wasm-cli)`);
   const cliSha = sha256(readFileSync(a.cli));
   let translator = 'unknown';
@@ -161,9 +204,11 @@ async function build(a) {
     console.error(`catalog: ${failures.length} file(s) failed to translate:\n  ${failures.sort().join('\n  ')}`);
     process.exit(1);
   }
-  for (const f of files.sort((x, y) => (x.memfs < y.memfs ? -1 : 1))) {
+  for (const f of files) {
     modules.push({ path: f.memfs, sha256: f.sha256, base: hex(f.base), wasm: `${f.name}.wasm`, plan: `${f.name}.plan.json`, wasm_bytes: f.wasm_bytes });
   }
+  modules.push(...dataEntries);
+  modules.sort((x, y) => (x.path < y.path ? -1 : 1));
   writeFileSync(join(outDir, 'catalog.json'), JSON.stringify({ schema: 1, wine: closure.wine, translator, options: OPTIONS, modules }, null, 2) + '\n');
   // The boot-set manifest: the PE files and data files the host loads lazily, and the programs.
   const entries = boot.map((b) => {
@@ -172,13 +217,13 @@ async function build(a) {
   }).sort((x, y) => (x.path < y.path ? -1 : 1));
   writeFileSync(join(dir, 'boot-set.json'), JSON.stringify({ schema: 1, wine: closure.wine, files: entries }, null, 2) + '\n');
   writeFileSync(join(dir, 'prefix.json'), JSON.stringify(prefixListing(dir), null, 2) + '\n');
-  console.log(`catalog: ${modules.length} modules (${translated} translated, ${modules.length - translated} reused), boot-set: ${entries.length} files`);
+  console.log(`catalog: ${files.length} modules (${translated} translated, ${files.length - translated} reused) and ${dataEntries.length} data entries, boot-set: ${entries.length} files`);
 }
 
 /** prefix.json's content: readPrefix's values, the files by name (their bytes are wine-prefix/<name>). */
 export function prefixListing(dir) {
   const p = readPrefix(dir);
-  return { schema: 1, path: p.path, files: Object.keys(p.files), dirs: p.dirs, links: p.links, installFiles: p.installFiles };
+  return { schema: 1, path: p.path, files: Object.keys(p.files), dirs: p.dirs, links: p.links, installFiles: p.installFiles, dataFiles: Object.keys(p.dataFiles) };
 }
 
 /** Problems of prefix.json against a fresh walk (empty when it matches). */
@@ -195,12 +240,25 @@ function check(a) {
   const outDir = join(dir, 'catalog');
   const catalog = readJson(join(outDir, 'catalog.json'));
   const failures = checkPrefix(dir);
+  const have = new Map(catalog.modules.map((m) => [m.path, m]));
   if (a.all) {
-    const have = new Set(catalog.modules.map((m) => m.path));
     for (const f of plan(dir, true, a.tests).files) if (!have.has(f.memfs)) failures.push(`${f.name}: not in catalog.json`);
+  }
+  // Each resource DLL's data entry (required with --all) matches its file, which is data only.
+  for (const r of resourceFiles()) {
+    if (!have.has(r.memfs)) {
+      if (a.all) failures.push(`${r.name}: no data entry in catalog.json`);
+      continue;
+    }
+    try {
+      if (JSON.stringify(have.get(r.memfs)) !== JSON.stringify(dataEntry(dir, r))) failures.push(`${r.name}: catalog.json's data entry differs from ${r.source}`);
+    } catch (e) {
+      failures.push(e.message);
+    }
   }
   let bytes = 0;
   for (const m of catalog.modules) {
+    if (m.data) continue;
     try {
       const wasm = readFileSync(join(outDir, m.wasm));
       new WebAssembly.Module(wasm);
@@ -213,7 +271,8 @@ function check(a) {
     console.error(`catalog --check: ${failures.length} failure(s):\n  ${failures.join('\n  ')}`);
     process.exit(1);
   }
-  console.log(`catalog --check: ${catalog.modules.length} modules compile in V8 (${(bytes / 1048576).toFixed(1)} MiB of wasm)`);
+  const data = catalog.modules.filter((m) => m.data).length;
+  console.log(`catalog --check: ${catalog.modules.length - data} modules compile in V8 (${(bytes / 1048576).toFixed(1)} MiB of wasm); ${data} data entries`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

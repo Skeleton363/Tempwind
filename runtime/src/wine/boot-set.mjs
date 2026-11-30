@@ -3,9 +3,11 @@
 // in Node, from the static assets in the browser) and passes their bytes.
 //
 // - the prefix at its recorded path: its .reg files, the dosdevices
-//   symlinks and drive_c's directories (not drive_c's files), and
-//   the install copies: each drive_c file named like a closure PE file is a
-//   symlink to it in PE_DIR;
+//   symlinks and drive_c's directories, the prefix's data files (from M5:
+//   prefix.json's dataFiles, drive_c's files that aren't PE files, without
+//   the .nls copies), and the install copies: each drive_c file named like a
+//   closure PE file is a symlink to it in PE_DIR. drive_c's other files are
+//   not written;
 // - Wine's install tree at the constant paths of section 8: the PE files the
 //   boot opens under PE_DIR, the data files (closure.json's data_files, the
 //   NLS files and wine.inf) under DATA_DIR;
@@ -14,7 +16,8 @@
 //   at OVERLAY_PATH, which the server loads right after user.reg;
 // - lazy nodes (lazy-node.mjs) for the boot-set manifest's lazy
 //   files (boot-set.json: every closure PE file, rebased, and closure.json's
-//   data_files), sized from the manifest and read whole on their first read.
+//   data_files; from M5 the resource DLLs), sized from the manifest and read
+//   whole on their first read, or by block for a short read (lazy-node.mjs).
 
 import { createLazyFile } from './lazy-node.mjs';
 
@@ -35,6 +38,8 @@ export const BOOT_DLLS = Object.freeze(['ntdll.dll', 'apisetschema.dll']);
  * @param {Record<string, Uint8Array>} set.prefixFiles  top-level prefix files by name (system.reg, user.reg, userdef.reg, ...)
  * @param {string[]} set.prefixDirs  the prefix's directories, relative (drive_c, drive_c/windows, ...)
  * @param {[string, string][]} set.prefixLinks  symlinks [relative path, target] (dosdevices/c:, ...)
+ * @param {Record<string, Uint8Array>} [set.prefixDataFiles]  the prefix's data files by path relative
+ *   to the prefix (drive_c/windows/win.ini, ...), written up front
  * @param {string[]} [set.installFiles]  the paths of drive_c's files, relative to the prefix
  *   (drive_c/windows/system32/kernel32.dll, ...): each whose name is a lazy file's in PE_DIR
  *   becomes a symlink to it (the install copies); the others are not written
@@ -42,9 +47,13 @@ export const BOOT_DLLS = Object.freeze(['ntdll.dll', 'apisetschema.dll']);
  * @param {Record<string, Uint8Array>} [set.data]  data files by path relative to DATA_DIR (nls/locale.nls, wine.inf), up front
  * @param {{path: string, size: number, source: string}[]} [set.lazy]  lazy files (the manifest's entries with `lazy`)
  * @param {(source: string) => Uint8Array} [set.read]  loads a lazy file's `source` (relative to target/wine), whole
+ * @param {(source: string, offset: number, length: number) => {bytes: Uint8Array, whole?: boolean}} [set.readRange]
+ *   reads a block of a lazy file's `source` for a short read (lazy-node.mjs); without it every read loads the file whole
  * @param {Record<string, Uint8Array>} set.programs  programs by DOS path on C: (C:\tempwind\hello.exe)
  * @param {Uint8Array} set.overlay  native/wine/prefix/overlay.reg
- * @returns {{files: number, bytes: number}} the lazy files loaded so far and their bytes, kept current
+ * @returns {{files: number, bytes: number, paths: string[], blocks: number, blockBytes: number}} kept
+ *   current: the lazy files loaded whole so far, their bytes and their paths in load order, and the
+ *   blocks short reads have read and their bytes
  */
 export function installBootSet(FS, set) {
   const prefix = set.prefixPath.replace(/\/+$/, '');
@@ -55,17 +64,25 @@ export function installBootSet(FS, set) {
     FS.symlink(target, `${prefix}/${path}`);
   }
   for (const [name, bytes] of Object.entries(set.prefixFiles)) FS.writeFile(`${prefix}/${name}`, bytes);
+  writeTree(FS, prefix, set.prefixDataFiles ?? {});
   writeTree(FS, PE_DIR, set.dlls ?? {});
   writeTree(FS, DATA_DIR, set.data ?? {});
-  const loaded = { files: 0, bytes: 0 };
+  const loaded = { files: 0, bytes: 0, paths: [], blocks: 0, blockBytes: 0 };
+  const whole = (path, bytes) => {
+    loaded.files++;
+    loaded.bytes += bytes.length;
+    loaded.paths.push(path);
+    return bytes;
+  };
+  const readRange = set.readRange;
   for (const f of set.lazy ?? []) {
     if (!set.read) throw new Error('installBootSet: lazy files need set.read');
-    createLazyFile(FS, f.path, f.size, () => {
-      const bytes = set.read(f.source);
-      loaded.files++;
-      loaded.bytes += bytes.length;
-      return bytes;
-    });
+    createLazyFile(FS, f.path, f.size, () => whole(f.path, set.read(f.source)), readRange && ((offset, length) => {
+      const r = readRange(f.source, offset, length);
+      if (r.whole) whole(f.path, r.bytes);
+      else { loaded.blocks++; loaded.blockBytes += r.bytes.length; }
+      return r;
+    }));
   }
   // The install copies (wine-unix.md, section 8): Wine's loader finds a DLL
   // only by its file in drive_c, then maps the builtin from PE_DIR instead.

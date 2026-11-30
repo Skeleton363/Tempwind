@@ -1,7 +1,9 @@
 // The AOT catalog of a Wine process (docs/design/wine-build.md, "The
 // catalog"; abi.md v5, the import tw_image_mapped): one translated module per
 // PE file, keyed by its MEMFS path, its sha256 and the base it was translated
-// at. tests/wine/catalog.mjs writes catalog.json. Host-neutral.
+// at. From M5 a resource DLL has a data entry ("data": true, no wasm or
+// plan), which matches like a module and links nothing. tests/wine/catalog.mjs
+// writes catalog.json. Host-neutral.
 
 /** The options every module of a Wine process is built with (translator.md, "Wine processes"). */
 export const CATALOG_OPTIONS = Object.freeze(['--shared', '--null-check', '--store-check']);
@@ -11,7 +13,8 @@ const SHA256 = /^[0-9a-f]{64}$/;
 /**
  * Validates catalog.json (schema 1).
  * @param {object} json
- * @returns {{wine: string, translator: string, modules: Map<string, {path: string, sha256: string, base: bigint, wasm: string, plan: string}>}}
+ * @returns {{wine: string, translator: string, modules: Map<string, {path: string, sha256: string, base: bigint,
+ *   wasm?: string, plan?: string, data?: true}>}}
  */
 export function parseCatalog(json) {
   if (json?.schema !== 1) throw new Error(`catalog.json: schema ${JSON.stringify(json?.schema)}, expected 1`);
@@ -26,9 +29,17 @@ export function parseCatalog(json) {
     if (typeof m.path !== 'string' || !m.path.startsWith('/')) throw new Error(`${w}: path must be an absolute MEMFS path`);
     if (typeof m.sha256 !== 'string' || !SHA256.test(m.sha256)) throw new Error(`${w} (${m.path}): sha256 must be 64 lower-case hex digits`);
     if (typeof m.base !== 'string' || !/^0x[0-9a-fA-F]+$/.test(m.base)) throw new Error(`${w} (${m.path}): base must be a hex string`);
-    if (typeof m.wasm !== 'string' || typeof m.plan !== 'string') throw new Error(`${w} (${m.path}): wasm and plan must be file names`);
+    if (m.data !== undefined && m.data !== true) throw new Error(`${w} (${m.path}): data must be true when present`);
+    if (m.data) {
+      // A data entry (M5): a resource DLL, matched like a module, with nothing to link.
+      if (m.wasm !== undefined || m.plan !== undefined) throw new Error(`${w} (${m.path}): a data entry has no wasm or plan`);
+    } else if (typeof m.wasm !== 'string' || typeof m.plan !== 'string') {
+      throw new Error(`${w} (${m.path}): wasm and plan must be file names`);
+    }
     if (modules.has(m.path)) throw new Error(`${w}: ${m.path} is listed twice`);
-    modules.set(m.path, { path: m.path, sha256: m.sha256, base: BigInt(m.base), wasm: m.wasm, plan: m.plan });
+    modules.set(m.path, m.data
+      ? { path: m.path, sha256: m.sha256, base: BigInt(m.base), data: true }
+      : { path: m.path, sha256: m.sha256, base: BigInt(m.base), wasm: m.wasm, plan: m.plan });
   });
   return { wine: String(json.wine ?? ''), translator: String(json.translator ?? ''), modules };
 }

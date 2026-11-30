@@ -2,6 +2,9 @@
 // cross-origin isolation headers. No dependencies. TW_WINE_DIR, TW_WINE_UNIX_DIR,
 // TW_RT_WASM and TW_FP_WASM remap the Wine inputs (envMounts); every file is
 // served only if its real path is inside the directory it is served from.
+// A `Range` of one byte range is answered with 206, as static hosts do: the
+// Wine host's lazy nodes read short blocks that way (wine-unix.md, section 8,
+// "Lazy nodes"; RFC 9110, 14.2 and 15.3.7).
 //   node tests/browser/server.mjs [port]     (PORT env also works; default 4173)
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
@@ -74,6 +77,28 @@ export async function resolvePath(urlPath, { root = ROOT, mounts = [] } = {}) {
   }
 }
 
+/**
+ * A `Range` header's one byte range against a file of `size` bytes
+ * (RFC 9110, 14.1.2): [start, end] inclusive; null when there is no header or
+ * it isn't one byte range, which the server answers with the whole file;
+ * 'unsatisfiable' when the range starts past the end (416).
+ */
+export function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header ?? '');
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start, end;
+  if (m[1] === '') { // a suffix: the last N bytes
+    start = Math.max(0, size - Number(m[2]));
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+    if (m[2] !== '' && Number(m[2]) < start) return null;
+  }
+  if (start >= size || end < start) return 'unsatisfiable';
+  return [start, end];
+}
+
 export function createServer(cfg = { mounts: envMounts() }) {
   return http.createServer(async (req, res) => {
     const send = (code, body, extra = {}) => {
@@ -93,10 +118,28 @@ export function createServer(cfg = { mounts: envMounts() }) {
         if (file === undefined) return send(404, 'not found');
         st = await stat(file);
       }
+      const type = MIME[extname(file)] ?? 'application/octet-stream';
+      const range = parseRange(req.headers.range, st.size);
+      if (range === 'unsatisfiable') {
+        return send(416, 'range not satisfiable', { 'Content-Range': `bytes */${st.size}`, 'Accept-Ranges': 'bytes' });
+      }
+      if (range) {
+        const [start, end] = range;
+        res.writeHead(206, {
+          ...HEADERS,
+          'Content-Type': type,
+          'Content-Length': end - start + 1,
+          'Content-Range': `bytes ${start}-${end}/${st.size}`,
+          'Accept-Ranges': 'bytes',
+        });
+        if (req.method === 'HEAD') return res.end();
+        return createReadStream(file, { start, end }).pipe(res);
+      }
       res.writeHead(200, {
         ...HEADERS,
-        'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
+        'Content-Type': type,
         'Content-Length': st.size,
+        'Accept-Ranges': 'bytes',
       });
       if (req.method === 'HEAD') return res.end();
       createReadStream(file).pipe(res);

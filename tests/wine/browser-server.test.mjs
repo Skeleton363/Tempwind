@@ -72,3 +72,35 @@ test('the repository root is served under the same rule, and TW_* files are moun
     } finally { await s.close(); }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
+
+// A lazy node's short read in a Worker is a synchronous XHR with `Range`
+// (wine-unix.md, section 8, "Lazy nodes"), which the server answers with 206.
+test('a Range of one byte range gets 206 with its bytes; no Range, or several, the whole file', async () => {
+  const { tmp, wine } = fixture();
+  const s = await serve({ mounts: envMounts({ TW_WINE_DIR: wine }) });
+  const url = `${s.origin}/target/wine/wine-prefix/drive_c/inside.txt`; // "inside", 6 bytes
+  const get = (range) => fetch(url, range === undefined ? {} : { headers: { Range: range } });
+  try {
+    let r = await get('bytes=1-3');
+    assert.equal(r.status, 206);
+    assert.equal(r.headers.get('content-range'), 'bytes 1-3/6');
+    assert.equal(r.headers.get('content-length'), '3');
+    assert.equal(await r.text(), 'nsi');
+    r = await get('bytes=4-100'); // clipped to the end
+    assert.equal(r.status, 206);
+    assert.equal(r.headers.get('content-range'), 'bytes 4-5/6');
+    assert.equal(await r.text(), 'de');
+    r = await get('bytes=-2');
+    assert.equal(r.status, 206);
+    assert.equal(await r.text(), 'de');
+    r = await get('bytes=6-7');
+    assert.equal(r.status, 416);
+    assert.equal(r.headers.get('content-range'), 'bytes */6');
+    for (const range of [undefined, 'bytes=0-1,3-4', 'lines=1-2']) {
+      r = await get(range);
+      assert.equal(r.status, 200, String(range));
+      assert.equal(r.headers.get('accept-ranges'), 'bytes');
+      assert.equal(await r.text(), 'inside');
+    }
+  } finally { await s.close(); rmSync(tmp, { recursive: true, force: true }); }
+});

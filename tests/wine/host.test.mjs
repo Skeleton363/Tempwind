@@ -2,6 +2,9 @@
 // 12; abi.md v5, "Host entries of the Unix side"):
 // - stdio as FIFOs: fstat reports S_IFIFO, not a tty;
 // - a lazy boot-set node: stat before the first read, the whole file on it;
+//   from M5 a short read is ranged, and a read of 4 KiB or more loads the
+//   whole file, checked against the manifest's sha256;
+// - the prefix's data files (M5), written up front;
 // - the catalog: a hit links the AOT module and sets PAGE_CODE, a miss is a
 //   counted fallback whose code tw_translate translates at run time;
 //   tw_invalidate removes it again;
@@ -14,13 +17,16 @@
 // TW_FP_WASM).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STATE_RIP, PAGE_CODE } from '../../runtime/src/abi.mjs';
 import { createUnixHost, S_IFMT, S_IFIFO } from '../../runtime/src/wine/unix-host.mjs';
 import { installBootSet, parseBootSetManifest, BOOT_STOP_AT_ENTRY, PE_DIR } from '../../runtime/src/wine/boot-set.mjs';
 import { parseCatalog, matchCatalog } from '../../runtime/src/wine/aot-catalog.mjs';
-import { loadWineInputs, wineDirs } from '../../runtime/src/wine/node-files.mjs';
+import { loadWineInputs, wineDirs, nodeReader, nodeRangeReader } from '../../runtime/src/wine/node-files.mjs';
+import { RANGE_BLOCK, RANGE_LIMIT } from '../../runtime/src/wine/lazy-node.mjs';
 import { createWineProcess, unixExitCode } from '../../runtime/src/wine/wine-process.mjs';
 import { RuntimeTranslator } from '../../runtime/src/rt.mjs';
 
@@ -89,16 +95,94 @@ test('lazy node: stat and seek give the manifest\'s size before the first read, 
   const stream = host.FS.open('/wine/x/a.dll', 0);
   assert.equal(host.FS.llseek(stream, 0, 2), bytes.length); // SEEK_END
   assert.deepEqual(reads, []);
-  assert.deepEqual(loaded, { files: 0, bytes: 0 });
+  assert.deepEqual(loaded, { files: 0, bytes: 0, paths: [], blocks: 0, blockBytes: 0 });
   const buf = new Uint8Array(4);
+  // Without set.readRange even a short read loads the whole file.
   assert.equal(host.FS.read(stream, buf, 0, 4, 5), 4);
   assert.equal(new TextDecoder().decode(buf), 'file');
   host.FS.close(stream);
   assert.deepEqual(host.FS.readFile('/wine/x/a.dll'), bytes);
   assert.deepEqual(reads, ['pe/a.dll']);
-  assert.deepEqual(loaded, { files: 1, bytes: bytes.length });
+  assert.deepEqual(loaded, { files: 1, bytes: bytes.length, paths: ['/wine/x/a.dll'], blocks: 0, blockBytes: 0 });
   // A file whose bytes don't match the manifest's size stops loudly.
   assert.throws(() => host.FS.readFile('/wine/x/bad'), /4 bytes, the boot-set manifest says 3/);
+});
+
+// Ranged reads (wine-unix.md, section 8, "Lazy nodes", M5): creating the
+// \KnownDlls sections reads a few hundred bytes of each known DLL.
+test('lazy node: a short read loads only its blocks; a read of 4 KiB or more loads the whole file and checks its sha256', async () => {
+  const { host } = await smallHost();
+  const dir = mkdtempSync(join(tmpdir(), 'lazy-range-'));
+  try {
+    const size = 3 * RANGE_BLOCK + 3392; // the last block is short
+    const bytes = new Uint8Array(size).map((_, i) => (i * 7 + (i >> 8)) & 0xff);
+    mkdirSync(join(dir, 'pe'));
+    writeFileSync(join(dir, 'pe/a.dll'), bytes);
+    writeFileSync(join(dir, 'pe/b.dll'), bytes);
+    const manifest = { files: [
+      { source: 'pe/a.dll', sha256: createHash('sha256').update(bytes).digest('hex') },
+      { source: 'pe/b.dll', sha256: '0'.repeat(64) }, // not b.dll's: its whole load fails
+    ] };
+    const ranges = [];
+    const ranged = nodeRangeReader(dir);
+    const loaded = installBootSet(host.FS, {
+      prefixPath: '/p', prefixFiles: {}, prefixDirs: [], prefixLinks: [], programs: {}, overlay: new Uint8Array(0),
+      lazy: [{ path: '/wine/x/a.dll', size, source: 'pe/a.dll' }, { path: '/wine/x/b.dll', size, source: 'pe/b.dll' }],
+      read: nodeReader(dir, manifest),
+      readRange: (source, offset, length) => { ranges.push([source, offset, length]); return ranged(source, offset, length); },
+    });
+    const a = host.FS.open('/wine/x/a.dll', 0);
+    const read = (stream, at, n) => {
+      const buf = new Uint8Array(n);
+      const got = host.FS.read(stream, buf, 0, n, at);
+      return buf.subarray(0, got);
+    };
+    // A short read inside one block reads that block only.
+    assert.deepEqual(read(a, RANGE_BLOCK + 100, 200), bytes.subarray(RANGE_BLOCK + 100, RANGE_BLOCK + 300));
+    assert.deepEqual(ranges, [['pe/a.dll', RANGE_BLOCK, RANGE_BLOCK]]);
+    // One across a block boundary reads the block it lacks; a block is read once.
+    assert.deepEqual(read(a, RANGE_BLOCK - 50, 100), bytes.subarray(RANGE_BLOCK - 50, RANGE_BLOCK + 50));
+    assert.deepEqual(read(a, RANGE_BLOCK + 1000, 8), bytes.subarray(RANGE_BLOCK + 1000, RANGE_BLOCK + 1008));
+    assert.deepEqual(ranges.slice(1), [['pe/a.dll', 0, RANGE_BLOCK]]);
+    // The last block is as long as the file's rest; a read past the end reads nothing.
+    assert.deepEqual(read(a, size - 10, 100), bytes.subarray(size - 10));
+    assert.deepEqual(ranges.slice(2), [['pe/a.dll', 3 * RANGE_BLOCK, 3392]]);
+    assert.equal(read(a, size + 5, 10).length, 0);
+    assert.equal(ranges.length, 3);
+    assert.deepEqual(loaded, { files: 0, bytes: 0, paths: [], blocks: 3, blockBytes: 2 * RANGE_BLOCK + 3392 });
+    // A block isn't checked against the manifest's sha256: b.dll's short read works.
+    const b = host.FS.open('/wine/x/b.dll', 0);
+    assert.deepEqual(read(b, 2, 2), bytes.subarray(2, 4));
+    // A read of RANGE_LIMIT bytes loads the whole file, checked: b.dll's sha256 differs.
+    assert.throws(() => read(b, 0, RANGE_LIMIT), /sha256 differs from boot-set\.json's/);
+    // a.dll's whole load passes the check; then reads come from the file, with no more blocks.
+    assert.deepEqual(read(a, 10, RANGE_LIMIT), bytes.subarray(10, 10 + RANGE_LIMIT));
+    assert.deepEqual(loaded.paths, ['/wine/x/a.dll']);
+    assert.equal(loaded.files, 1);
+    assert.equal(loaded.bytes, size);
+    assert.deepEqual(read(a, 2 * RANGE_BLOCK + 1, 3), bytes.subarray(2 * RANGE_BLOCK + 1, 2 * RANGE_BLOCK + 4));
+    assert.equal(ranges.length, 4); // b.dll's one block
+    host.FS.close(a);
+    host.FS.close(b);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('lazy node: a source that sends the whole file for a block (a 200 reply) loads it', async () => {
+  const { host } = await smallHost();
+  const bytes = new TextEncoder().encode('the whole file');
+  const loaded = installBootSet(host.FS, {
+    prefixPath: '/p', prefixFiles: {}, prefixDirs: [], prefixLinks: [], programs: {}, overlay: new Uint8Array(0),
+    lazy: [{ path: '/wine/x/w.dll', size: bytes.length, source: 'w' }],
+    read: () => assert.fail('the whole load came with the block'),
+    readRange: () => ({ bytes, whole: true }),
+  });
+  const s = host.FS.open('/wine/x/w.dll', 0);
+  const buf = new Uint8Array(5);
+  assert.equal(host.FS.read(s, buf, 0, 5, 4), 5);
+  assert.equal(new TextDecoder().decode(buf), 'whole');
+  host.FS.close(s);
+  assert.deepEqual(loaded, { files: 1, bytes: bytes.length, paths: ['/wine/x/w.dll'], blocks: 0, blockBytes: 0 });
+  assert.deepEqual(host.FS.readFile('/wine/x/w.dll'), bytes);
 });
 
 test('install copies: drive_c\'s copies of closure PE files are symlinks to the PE dir\'s lazy nodes', async () => {
@@ -112,7 +196,8 @@ test('install copies: drive_c\'s copies of closure PE files are symlinks to the 
     lazy, read: (source) => { reads.push(source); return inputs.read(source); },
   });
   // Where the links are (wine-unix.md, section 8, "the install copies"): the
-  // counts of wine-4c6ec0d's prefix and closure.
+  // counts of wine-4c6ec0d's prefix and closure, and from M5 system32's
+  // tzres.dll, a resource DLL (wine-build.md, "Resource DLLs (M5)").
   const drive = `${prefixPath}/drive_c/`;
   const byDir = {};
   const walk = (dir) => {
@@ -130,7 +215,8 @@ test('install copies: drive_c\'s copies of closure PE files are symlinks to the 
     }
   };
   walk(drive.slice(0, -1));
-  assert.deepEqual(byDir, { 'windows/system32': 66, 'windows/system32/drivers': 8, windows: 1, 'windows/winsxs': 3 });
+  assert.deepEqual(byDir, { 'windows/system32': 67, 'windows/system32/drivers': 8, windows: 1, 'windows/winsxs': 3 });
+  assert.equal(host.FS.readlink(`${drive}windows/system32/tzres.dll`), `${PE_DIR}/tzres.dll`);
   // kernel32.dll's link reaches the PE dir's node: a stat before its first read, and the path an fd gets.
   const k32 = `${drive}windows/system32/kernel32.dll`;
   const node = lazy.find((f) => f.path === `${PE_DIR}/kernel32.dll`);
@@ -151,6 +237,33 @@ test('catalog: a module matches by path, sha256 and base only', () => {
   assert.match(matchCatalog(cat, '/wine/a.dll', null, 0x1_8000_0000n).reason, /sha256 is unknown/);
   assert.match(matchCatalog(cat, '/wine/a.dll', sha, 0x1_7000_0000n).reason, /mapped at 0x170000000, translated at 0x180000000/);
   assert.throws(() => parseCatalog({ schema: 1, options: ['--shared'], modules: [] }), /--null-check/);
+  // A data entry (a resource DLL, M5) matches the same way and has nothing to link.
+  const data = parseCatalog({ schema: 1, options: ['--shared', '--null-check', '--store-check'],
+    modules: [{ path: '/wine/t.dll', sha256: sha, base: '0x180000000', data: true }] });
+  const hit = matchCatalog(data, '/wine/t.dll', sha, 0x1_8000_0000n).entry;
+  assert.equal(hit.data, true);
+  assert.equal(hit.wasm, undefined);
+  assert.match(matchCatalog(data, '/wine/t.dll', 'b'.repeat(64), 0x1_8000_0000n).reason, /sha256/);
+  assert.throws(() => parseCatalog({ schema: 1, options: ['--shared', '--null-check', '--store-check'],
+    modules: [{ path: '/wine/t.dll', sha256: sha, base: '0x180000000', data: true, wasm: 't.wasm' }] }), /a data entry has no wasm or plan/);
+});
+
+test('the prefix\'s data files are written up front at their paths; the .nls copies and PE files are not', async () => {
+  const { host } = await smallHost();
+  const prefixPath = inputs.prefix.path.replace(/\/+$/, '');
+  const data = inputs.prefix.dataFiles;
+  // Today's prefix (wine-unix.md, section 8, "the prefix's data files").
+  assert.equal(Object.keys(data).length, 28);
+  assert.ok(Object.keys(data).every((p) => p.startsWith('drive_c/') && !/\.nls$/i.test(p)));
+  installBootSet(host.FS, {
+    prefixPath, prefixFiles: inputs.prefix.files, prefixDirs: inputs.prefix.dirs, prefixLinks: inputs.prefix.links,
+    prefixDataFiles: data, installFiles: inputs.prefix.installFiles, programs: {}, overlay: new Uint8Array(0),
+    lazy: parseBootSetManifest(inputs.manifest).filter((f) => f.lazy), read: inputs.read,
+  });
+  for (const ini of ['drive_c/windows/win.ini', 'drive_c/windows/system.ini']) {
+    assert.deepEqual(host.FS.readFile(`${prefixPath}/${ini}`), new Uint8Array(data[ini]));
+  }
+  assert.throws(() => host.FS.stat(`${prefixPath}/drive_c/windows/system32/l_intl.nls`), { name: 'ErrnoError', errno: 44 }); // ENOENT
 });
 
 /** A wine-unix process booted to the entry with `catalog`; its stderr as text. */
