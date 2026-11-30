@@ -93,6 +93,7 @@ The set of PE modules that a Phase 2 run may load. It is the scope of the census
 What a Wine process loads besides the release:
 - the closure's DLLs, rebased to unique bases;
 - an AOT module for each PE file;
+- from M5, the resource DLLs ("Resource DLLs (M5)" below), unrebased and untranslated;
 - a manifest of the boot set.
 
 They are built from `wine.lock`'s release and the translator at the commit: by `tests/wine/prepare.sh` in a session, and by the `wine-unix` workflow in CI. None of them is published.
@@ -127,6 +128,19 @@ They are built from `wine.lock`'s release and the translator at the commit: by `
                    "sha256": "<the rebased file's>" } ] }
   ```
 
+### Resource DLLs (M5)
+- **What:** PE files that kernelbase loads only as data, so the closure misses them. `tests/wine/catalog.mjs` lists them in `RESOURCE_DLLS`; today that is `tzres.dll`.
+- **Why the closure misses them:** `RegLoadMUIStringW` loads the DLL named in an `@file,-id` value by its full path under the base directory it is given (`dlls/kernelbase/registry.c` L3005-3024). It loads it with `LoadLibraryExW( LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE )` (L2862, L2870-2871). With those flags, `LoadLibraryExW` maps the file itself and never calls `LdrLoadDll` (`dlls/kernelbase/loader.c` L162-167, L98-110). So `+loaddll` traces don't list it ("The DLL closure", dynamic edges).
+- **Why `tzres.dll`:**
+  - `GetTimeZoneInformation` takes the zone's names from `MUI_Std` and `MUI_Dlt` with the system directory as base, and keeps what it had when that fails (`dlls/kernelbase/locale.c` L5684-5689).
+  - `GetTimeZoneInformationForYear` falls back to `Std` and `Dlt` (L6334-6346).
+  - kernel32 `time` compares the two (`dlls/kernel32/tests/time.c` L987-1011), so without the DLL the names differ.
+- **Rules:**
+  - Each listed file must be data only: no section with code. `dlls/tzres/Makefile.in` builds it with `-Wb,--data-only`, and `catalog.mjs` fails on a listed file that has code.
+  - It joins the boot set as a lazy file in the PE dir, from the release's `pe/` tree, unchanged. The install-copy rule (`wine-unix.md`, section 8) then links `system32\tzres.dll`, which the prefix's `installFiles` has.
+  - It isn't rebased: it has no relocations. It maps at its own base, 0x1_8000_0000, which is free above the closure. The memory grows to cover it, about 128 MiB more, the first time a process resolves a time zone's name (`wine-unix.md`, section 5). M5 measures and records it.
+  - It has no AOT module: a data entry in the catalog (below).
+
 ### The catalog
 - **One AOT module per PE file:**
   - each closure DLL, rebased or at its own base;
@@ -145,12 +159,13 @@ They are built from `wine.lock`'s release and the translator at the commit: by `
 
   - `path` is the file's path in MEMFS. JS finds that path from the fd that `tw_image_mapped` passes (`abi.md` v5).
   - The programs' paths are under the prefix's `drive_c`, where the host writes them.
+  - **A data entry (M5)** has `"data": true`, with `path`, `sha256` and `base`, and no `wasm` or `plan`. Each resource DLL has one. JS matches it like any module and links nothing, so mapping it isn't a fallback.
   - JS links a module when the image's path, its sha256 and its mapped base all match.
     - The sha256 of a lazy file is the boot-set manifest's. In Node the host checks the file against it on the first read.
     - The program is the caller's file, written up front, so its sha256 comes from its own bytes, hashed before `boot`. A program the manifest doesn't list, such as `run-wine.mjs FILE.exe`, then still matches a catalog module built from the same bytes.
 - **The boot-set manifest,** `boot-set.json` schema 1, comes from the same step. Each file has its MEMFS `path`, `source`, `size`, `sha256`, and `lazy`:
   - `source` is relative to `target/wine`;
-  - `lazy` is true for the closure's PE files and the `data_files`, which the host loads on their first read (`wine-unix.md`, section 8).
+  - `lazy` is true for the closure's PE files, the resource DLLs and the `data_files`, which the host loads on their first read (`wine-unix.md`, section 8).
 
 ### Layout under `target/wine` (`TW_WINE_DIR`)
 - `pe/`, `native/` and `wine-prefix/`: the release, as in M2;
@@ -160,6 +175,7 @@ They are built from `wine.lock`'s release and the translator at the commit: by `
 - `prefix.json` (M3): the prefix as made, listed for a host that can't walk `wine-prefix/`, which is the browser host (`wine-unix.md`, section 8).
   - Schema 1: `{ "schema": 1, "path": "<wine-prefix.path>", "files": [ … ], "dirs": [ … ], "links": [ [path, target], … ], "installFiles": [ … ] }`.
   - The values are what `readPrefix` (`runtime/src/wine/node-files.mjs`) returns, in its order. Paths are relative to the prefix. `files` holds the names of the top-level files, whose bytes are `wine-prefix/<name>`. `installFiles` are `drive_c`'s file paths, for the install copies.
+  - **`dataFiles` (M5):** the `installFiles` that aren't PE files (no `MZ` signature), without the `.nls` copies. The host writes them up front (`wine-unix.md`, section 8, "the prefix's data files"). The field is new in schema 1, and a reader that predates it ignores it.
   - `tests/wine/catalog.mjs` writes it with `readPrefix`, next to `boot-set.json`. Its `--check` fails when the file differs from a fresh walk.
 - `bridge.wasm` (`x64wasm-cli bridge`);
 - the test programs' `.exe` files.

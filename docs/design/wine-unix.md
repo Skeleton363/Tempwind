@@ -261,9 +261,36 @@ The server is linked into the module and runs on the calling thread. `02xx` and 
     - msvcrt marks the stream `WX_PIPE` (`dlls/msvcrt/file.c` L755-766).
   - **Why:** a native run whose output a pipe captures sees the same, buffering included. msvcrt gives a non-tty stdout a full buffer (`file.c` L866-880) and flushes it at exit (`dlls/msvcrt/main.c` L145). M4's `7z -so` needs a pipe too. M2's character devices made msvcrt treat stdout as a tty.
   - **No conhost:** with no tty, `get_initial_console` (`env.c` L1340) passes them to the server as plain handles (L1363-1370), and kernelbase starts no conhost.
-- **The wineboot skip:** in place of `run_wineboot` (`env.c` L1537), boot creates `\KernelObjects\__wineboot_event`, runs `virtual_init_user_shared_data()`, writes wineboot's seven KUSER fields (NtBuildNumber, NtProductType, ProductTypeIsValid, NtMajorVersion, NtMinorVersion, SuiteMask, NtSystemRoot) as `create_user_shared_data` does (`programs/wineboot/wineboot.c` L319), then sets the event and waits on it as Wine does.
+- **The wineboot skip:** in place of `run_wineboot` (`env.c` L1537), boot creates `\KernelObjects\__wineboot_event`, runs `virtual_init_user_shared_data()`, writes wineboot's seven KUSER fields (NtBuildNumber, NtProductType, ProductTypeIsValid, NtMajorVersion, NtMinorVersion, SuiteMask, NtSystemRoot) as `create_user_shared_data` does (`programs/wineboot/wineboot.c` L319). From M5 it then creates `\KnownDlls` as `create_known_dlls` does (below). Last, it sets the event and waits on it as Wine does.
   - The values: the version `init_peb` gives the PEB (10.0, build 19045; `env.c` L1827-1834), `NtProductWinNt`, SuiteMask 0 and `C:\windows`. The PEB itself isn't set yet at that point (`init_peb` runs after `build_initial_params`), and native wineboot, which reads the version from the prefix's registry, writes these (`kuser.bin`).
   - **They stay in M3.** They are the prefix default, which native wineboot writes from its own `RtlGetVersion` (`programs/wineboot/wineboot.c` L342-350), never a program's. A per-program version (`AppDefaults\<exe>\Version`) changes only the PEB, through unmodified PE code (`version_init`, `dlls/ntdll/version.c` L473, called from `loader.c` L4452).
+- **`\KnownDlls` (M5):** `boot.c` copies `create_known_dlls` (`programs/wineboot/wineboot.c` L997-1053). It runs in the wineboot skip after the KUSER fields, as wineboot runs it after `create_user_shared_data` (L1888, L1906).
+  - **The names:**
+    - the values of `HKLM\System\CurrentControlSet\Control\Session Manager\KnownDLLs`, in enumeration order. With no key, there is no `\KnownDlls` (L1008-1011);
+    - a value whose data doesn't fit is skipped (`ERROR_MORE_DATA`, L1018);
+    - each name joins the list once, compared without case (`add_known_dll`, L962-972).
+  - **For each machine** that `NtQuerySystemInformationEx( SystemSupportedProcessorArchitectures )` reports (L1879-1880):
+    - its system directory (`get_machine_wow64_dir`, `dlls/kernelbase/file.c` L80-87);
+    - the directory `get_known_dll_ntdir` names (L916-925), with `OBJ_PERMANENT` (L1029-1030). For the native machine it is `\KnownDlls`;
+    - in it, the symbolic link `KnownDllPath` to the system directory, also permanent (L1032-1036);
+    - then one section per name, including the names appended during the walk (L1038-1043).
+  - **A section** (`create_known_dll_section`, L927-954):
+    - The file `\??\<system directory>\<name>` is opened with `GENERIC_READ | SYNCHRONIZE`, `FILE_SHARE_READ | FILE_SHARE_DELETE` and `FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE`.
+    - The section `<name>` is made in the directory with `OBJ_CASE_INSENSITIVE | OBJ_PERMANENT`, access `STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ | SECTION_MAP_EXECUTE`, `PAGE_EXECUTE_READ` and `SEC_IMAGE`. Then the file is closed.
+    - A name whose file doesn't open is skipped (L1040). The install copies (below) link only the boot set's PE files, so a name outside the boot set is skipped, as native wineboot skips a missing file.
+  - **The imports** (`add_imports`, L974-994; the native machine only, L1041): each name in the section's import directory joins the list. A name of 64 characters or more is skipped (L987-988).
+    - **Ours reads them differently.** Wine maps a view of the section (L980). Ours reads the PE headers, the section table, the import descriptors and the names from the file with `pread`, turning each RVA into a file offset through the section table (PE/COFF, "Section Table").
+    - **Why:** an image view would copy the whole file into guest memory (section 6) and link its AOT module (`tw_image_mapped`), for every known DLL at every boot.
+  - **The server's reads** when it creates an image section (`get_image_params`):
+    - the DOS and NT headers, the section table and the export directory's name (`server/mapping.c` L805, L811, L959, L969);
+    - the CLR header and the load configuration, only when the image has them (L706, L972, L986).
+
+    It keeps the file open (L1077-1080). It gives a section a mapping address only when a view asks for one (`get_image_map_address`, L1585-1595), so creating the sections moves no image, and the AOT links stay as they were.
+  - **The loader** opens `\KnownDlls` at process init (`open_known_dll_ntdir`, `dlls/ntdll/loader.c` L4223-4241, called at L4453).
+    - For a name without a path, `find_dll_file` tries the known DLL first (L3293). `open_known_dll` opens the section `\KnownDlls\<name>` (L2756-2757) and names the module `<system directory>\<name>` (L2758).
+    - A miss searches the load path (L3299-3304).
+  - **Today's boot set** holds 19 of the key's 31 values, 23.6 MB in all: advapi32, combase, coml2, gdi32, imm32, kernel32, msvcrt, nsi, ole32, oleaut32, psapi, rpcrt4, sechost, setupapi, shcore, shell32, shlwapi, user32 and ws2_32. Their imports that are in the boot set are added too. Ranged lazy reads ("Lazy nodes" below) serve the sections' reads, so creating them loads none of these files whole.
+  - **Checked by** kernel32 `module`'s `test_known_dlls_load` (`dlls/kernel32/tests/module.c` L1900-1956): `psapi.dll` loads from the system directory with the search limited to the program's directory, even with a copy there.
 - **The overlay:** `native/wine/prefix/overlay.reg`, the per-boot keys wineboot would write. The JS host puts it at `/wine/share/tempwind/overlay.reg`; the server's `init_registry` loads it right after `user.reg`, with its keys relative to `\Registry` and as no save branch.
   - It holds the computer name (`TEMPWIND`, not the host's), the hardware description with the CPU from the profile (the values `create_hardware_registry_keys` derives from it: vendor, family, model and stepping, brand string, `FeatureSet`, one processor, ntdll's 1000 MHz), the processor variables of the system environment, and the volatile environment of the prefix's user.
   - Its keys name `ControlSet001`: the loader does not follow `CurrentControlSet`'s link.
@@ -305,12 +332,16 @@ The server is linked into the module and runs on the calling thread. `02xx` and 
   - the prefix's `.reg` files, the `dosdevices` symlinks and `drive_c`'s directories, written up front;
   - the overlay, written up front;
   - the program, written up front in `drive_c`: `C:\tempwind\<name>.exe` by default (in M2, `tests/native`'s hello);
-  - from M3, as lazy nodes: every closure PE file, rebased (`wine-build.md`, "Packaging"), and `closure.json`'s `data_files`. In M2 these were the two PE files the boot opens, the native tree's whole `nls/` directory and `wine.inf`, written up front.
+  - from M3, as lazy nodes: every closure PE file, rebased (`wine-build.md`, "Packaging"), and `closure.json`'s `data_files`. From M5 the resource DLLs join them, unrebased (`wine-build.md`, "Resource DLLs (M5)"). In M2 these were the two PE files the boot opens, the native tree's whole `nls/` directory and `wine.inf`, written up front.
+  - from M5, **the prefix's data files**, written up front at their paths in `drive_c`. They are the files in `prefix.json`'s `dataFiles` (`wine-build.md`, "Layout under `target/wine`"): the `installFiles` that aren't PE files, without the `.nls` copies.
+    - In today's prefix that is 28 files, 22 KiB: `windows/win.ini` and `windows/system.ini`, 10 `.inf` files, the four files of `system32/drivers/etc`, an `.icm` colour profile, `winevulkan.json` and 10 `winsxs/manifests`.
+    - The 76 `.nls` copies (10 MB) stay out; the boot reads NLS from the data files.
+    - **Why:** kernel32's profile functions take a NULL file name as `win.ini` in the Windows directory (`dlls/kernel32/profile.c` L738-755), and a missing file as an empty profile (L768-772). kernel32 `profile`'s first case reads win.ini's section list with no file name (`dlls/kernel32/tests/profile.c` L56, L93-102) and expects 0. Native Wine gives 0 with the prefix's win.ini; without one we gave the default, 70.
   - from M3, the install copies. wineboot copies each builtin PE file into the prefix (`install_fake_dll`, `dlls/setupapi/fakedll.c` L938-975), and the prefix's `drive_c` keeps those files. For each of them whose name is a closure PE file's, the host makes a MEMFS symlink at its path to that file in the PE dir (`/wine/lib/wine/x86_64-windows/<name>`, a lazy node). It takes them from the prefix's `drive_c` listing, as it takes the directories. In `wine-4c6ec0d` that is 78 links: 66 in `windows/system32`, the 8 `.sys` files in `windows/system32/drivers`, `explorer.exe` in `windows`, and the `winsxs` copies of comctl32, msvcp90 and msvcr90. The prefix's own copies are never written.
     - **Why:** the PE loader loads a DLL only through a file. `find_dll_file` (`dlls/ntdll/loader.c` L3256) tries `\KnownDlls` (`open_known_dll`, L2747-2754), then searches the load path (`search_dll_file`, L3205; L3300-3305). Outside prefix bootstrap nothing finds a builtin without its file: `find_builtin_without_file` (L3132, L3144-3148) and the Unix side's `is_builtin_path` (`unix/loader.c` L1448-1454) act only then. Without the copies kernel32.dll isn't found, and the process exits with 0xc0000135 (WP5's first light).
     - **Then:** mapping the file's section reaches `load_builtin` (`unix/virtual.c` L3521-3526). For a `wine_builtin` image (`unix/loader.c` L1386-1390) it maps the builtin from the PE dir through `find_builtin_dll` instead, so the install copy gives the loader only a file to find and its header.
     - **Why symlinks, not the prefix's copies:** those are native Wine's build (kernel32.dll is 2.4 MB there and 0.9 MB in ours, with a different sha256). A symlink reaches the PE dir's lazy node, so it loads no extra bytes, and the module mapped is the PE dir's file, which the catalog matches.
-    - **No `\KnownDlls`** (deferred, section 13): wineboot creates them (`create_known_dlls`, `programs/wineboot/wineboot.c` L997) and the wineboot skip doesn't, so the loader always searches the load path (`open_known_dll` fails, `dlls/ntdll/loader.c` L2747-2758, L3293-3298). A KnownDll in a program's own directory would then win over system32's, which natively it doesn't: Microsoft Learn's standard search order puts the KnownDLLs first. No M3 or M4 program ships one.
+    - **Known DLLs first (M5):** the loader takes a known DLL from `\KnownDlls` before it searches ("`\KnownDlls` (M5)" above). So a copy of one in a program's own directory no longer wins over system32's; Microsoft Learn's standard search order also puts the KnownDLLs first. In M3 and M4 there was no `\KnownDlls`, and the loader always searched the load path (`open_known_dll` failed, `dlls/ntdll/loader.c` L2747-2758, L3293-3298).
 
   `runtime/src/wine/boot-set.mjs` writes it and enters `boot`. The boot test records the files the boot opened.
 - **Host files (M4):** a caller's files, written into `drive_c` with the boot set and read back after the run, so a program works on files as Phase 1's `run-pe --dir` let it.
@@ -323,15 +354,21 @@ The server is linked into the module and runs on the calling thread. `02xx` and 
 - **Lazy nodes (M3):**
   - **The node:** a MEMFS node of our own. Its size comes from the boot-set manifest (path, size and sha256 per file; `wine-build.md`), so a `stat` works before the first read.
   - **The first read** loads the whole file: `fs` in Node, one synchronous XHR in a Worker.
+  - **A short read is ranged (M5):** while the file isn't loaded, a read shorter than 4 KiB is served from the 64 KiB-aligned blocks it covers.
+    - Each block is fetched once and kept until the whole load: a positioned read of the source file in Node, or a synchronous XHR with `Range` in a Worker. A 200 reply carries the whole file, which then loads.
+    - A read of 4 KiB or more, a write, a truncate or a resize loads the whole file. Only that load is checked against the manifest's sha256 (Node).
+    - **Why:** creating the `\KnownDlls` sections reads a few hundred bytes of each known DLL (above).
+    - **A view still loads its file once:** views copy whole sections with `pread` (`virtual_wasm.c` L296-306), and every PE file in the release's PE dir has a 4 KiB file alignment (757 of 757 in `wine.lock`'s release, checked 2026-11-30). So a section's read is at least 4 KiB, and so is the header page's.
   - **Why not `FS.createLazyFile`:** in Node, a `stat` of its node before the first read throws a `TypeError` (`research.md`, 2026-11-14). Wine stats first (`unix/file.c` L2970, `server/fd.c` L1999, `server/mapping.c` L1087 and L1158).
 - **The browser host (M3):** in a Worker, `runtime/src/wine/web-files.mjs` gives `createWineProcess` the inputs that `node-files.mjs` gives it in Node, by URL from the static assets.
   - **Before `boot`** it fetches:
     - the modules: `wine-unix.mjs` and `.wasm`, `bridge.wasm`, and the run-time translator and floating-point helper;
     - `boot-set.json`, `catalog/catalog.json` and `prefix.json` (`wine-build.md`, "Layout under `target/wine`");
-    - the prefix's top-level files and the overlay.
+    - the prefix's top-level files, its data files (M5) and the overlay.
 
     The caller fetches the program and passes its bytes to `createWineProcess`, as in Node.
   - **On first use** it reads each lazy file, and each catalog module's `.wasm` and `.plan.json`, with one synchronous XHR (`xhrReader`, `lazy-node.mjs`), and compiles a module with the synchronous `new WebAssembly.Module`, which a Worker allows at any size.
+    - From M5, a short read's blocks come with a synchronous XHR carrying `Range`. Static hosts answer `Range`, and `tests/browser/server.mjs` answers it with 206.
   - **No sha256 check against the manifest** in the browser; Node checks on the first read. The program's sha256 comes from its own bytes, as in Node.
 
 ## 9. Blocking and threads (M4: green threads)
@@ -346,6 +383,14 @@ Line numbers are in `dlls/ntdll/unix/thread.c` unless another file is named; `sx
     - `sched_yield` lets the runnable green threads run first, spawned threads that haven't started included; with none, it returns at once.
     - The waits of section 7 wait on one wake queue, the server's wakeup pipes'. `send_thread_wakeup` wakes all of it; a woken thread reads its own pipe and waits again if it is empty.
   - **`green_wake` is idempotent (M4):** waking a thread that is already runnable changes nothing, and a thread is resumed once per `green_block`.
+- **The periodic yield (M5):** `tw_syscall_dispatcher` (`signal_wasm64.c`, the call at L404) counts the running green thread's syscalls, in both tables.
+  - When a thread has made `TW_YIELD_EVERY` (1024) syscalls since it last switched, the dispatcher calls `sched_yield`. It does so after the syscall returns and before delivery point 3 ("Signals" below).
+  - The yield switches only if another green thread is runnable, and that thread runs first in the scheduler's order. With none runnable it returns at once.
+  - Any switch of the thread (a wait, a sleep or a yield) resets its count. Unix calls aren't counted.
+  - **Why:** natively threads are preempted; ours switch only at waits. kernel32 `pipe`'s server thread polls `PeekNamedPipe` until its client closes the pipe (`dlls/kernel32/tests/pipe.c` L1210), and never waits or yields. The client, woken by the server's write, was runnable but never ran, so the unit hit its 300 s limit. Wine's own yield, `NtYieldExecution`, is a `sched_yield` (`unix/sync.c` L2397-2406), which that loop never calls.
+  - **Deterministic:** the yield depends only on each thread's count and the scheduler's order, never on a clock.
+  - **Not covered:** a thread that sleeps until a deadline becomes runnable only through the JS scheduler's timeouts, which run when no thread is runnable ("The JS scheduler" below). So a poller still starves a sleeper. A spin in guest code with no syscall isn't counted at all. Both stay in "Risks".
+  - **N** is 1024. `--stats` reports the syscalls and the switches the yield made. The 7-Zip matrix and both benchmarks are measured before and after, and N stays unless their times move past noise.
 - **`green_pthread.c`**, the green pthread layer. The `-ww` libc that `-sSHARED_MEMORY` links without `-pthread` has no pthread functions at all (`research.md`, 2026-11-13):
   - mutexes (recursive ones included), condition variables, `pthread_once`, keys, `pthread_self` and the attribute functions;
   - keys are per green thread, and `pthread_exit` runs their destructors (Wine's one key, `teb_key`, has none: `unix/virtual.c` L4062). `NtCurrentTeb()` (`thread.c`) reads `teb_key`, so it follows the running green thread;
@@ -629,7 +674,7 @@ From then on JS links modules on demand: an AOT module through `tw_image_mapped`
 
 ## 13. Later
 - **Deferred by the owner (2026-11-21):**
-  - **`\KnownDlls`:** to M5, if conformance shows the difference. The loader then searches the load path (section 8). Creating them needs `wineboot`'s `create_known_dlls` (`programs/wineboot/wineboot.c` L997-1046) or our own copy of it, with ranged lazy reads so the sections don't load whole files.
+  - **`\KnownDlls`:** done in M5, once conformance showed the difference (kernel32 `module`). It is our copy of `create_known_dlls` with ranged lazy reads (section 8, "`\KnownDlls` (M5)").
   - **Services:** to Phase 4, with child processes. Natively a session's first process runs `wineboot --init` (`unix/env.c` L1539-1561), which starts services.exe (`wineboot.c` L1898-1906); our boot skips it (section 8). combase starts RpcSs only on `RPC_S_SERVER_UNAVAILABLE` (`dlls/combase/rpc.c` L185-206), which needs a child process.
   - **`KeUserModeCallback` and `NtCallbackReturn`:** to Phase 3's desktop, or to M5 if a conformance unit needs them first. Their loud stops stay (section 11).
 - **Exceptions beyond M5's basic path** (sections 11 and 12 are what M5 raises):
@@ -652,6 +697,9 @@ From then on JS links modules on demand: an AOT module through `tw_image_mapped`
 - **Emscripten's pipes are unbounded in 6.0.12.** 7.0.0 caps them at 64 KiB; the server's partial-write path for a larger reply would then need `main_loop`. We stay on 6.0.12 (`research.md`).
 - **A 4 GiB initial memory** must be cheap to create in Node and in a Chromium Worker (pages reserved, not committed). WP0 measures it.
 - **Signals only at the wait (M4):** a thread handles SIGQUIT and SIGUSR1 at a wait, at an unblock or at the dispatcher's return, never in the middle of C code. Natively a handler can run anywhere outside the blocked set. A program that suspends a thread spinning in guest code without syscalls would wait until that thread's next syscall or switch; none of M4's programs does.
-- **No switch without a wait (M5):** a green thread runs until it waits, sleeps or yields (section 9). A thread that polls with syscalls that don't block, or spins in guest code, starves the others. kernel32's `pipe` unit hangs this way: a thread polls `PeekNamedPipe` in a loop (`dlls/kernel32/tests/pipe.c` L1210), and the main thread never runs again. A fix is a change to section 9 that keeps the schedule deterministic, for example a yield every N syscalls.
+- **No switch without a wait (M5):** a green thread runs until it waits, sleeps or yields (section 9). kernel32's `pipe` unit hung this way: a thread polls `PeekNamedPipe` in a loop (`dlls/kernel32/tests/pipe.c` L1210), and the main thread never ran again. The periodic yield (section 9) now lets a polling thread give way to runnable ones. Two cases remain:
+  - a thread that polls while another sleeps until a deadline still starves it, since deadlines are checked only when no thread is runnable;
+  - a thread that spins in guest code without syscalls starves the others.
+- **Ranged reads in the browser (M5):** each ranged block is a synchronous XHR. Creating `\KnownDlls` reads two or three blocks of each known DLL, so a boot in a Worker makes tens of small requests: cheap against a local server, a round trip each over a network. M5 measures the boot in Chromium. If the browser's boot shows the cost, the remedy is to prefetch, before `boot`, the blocks a boot reads, recorded at packaging (Phase 3).
 - **win32u's first link (M4)** may need many stubs, renames and `config.h` lines. WP2 reports at its first full link, before the gates are clean.
 - **The session cap (M4):** 16 MiB of the host heap is about 12 times the first block, 1,327,104 bytes: Wine sizes it for the user handle table (`session_shm_t`, 1,047,808 bytes) and 512 objects of 544 bytes (`server/mapping.c` L1344-1347). With the growth rule (L1382) the reservation holds six growths, to 14.4 MiB; a console program makes a handful of objects. Growth past it stops loudly rather than moving the memory win32u already points into.
