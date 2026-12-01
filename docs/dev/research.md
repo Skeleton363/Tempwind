@@ -406,3 +406,30 @@ Trial 6's lead was applied again: three Explore runs read the sources, one Plan 
 - **A view of the session section in the guest's file views:** they are copies, so win32u would read stale bytes. The server's reservation is the one memory both sides read, as KUSER is.
 - **A ticker Worker for KUSER's time:** our syscall dispatcher refreshes KUSER's clock at every entry (`set_current_time`, `native/wine/src/signal_wasm64.c` L239), and QPC and `GetProcessTimes` are syscalls, so `7z b`'s `GetTickCount` reads a fresh clock. Only a loop that reads `GetTickCount` with no syscall in it would see a frozen one. Measured first: such a spin, if one turns up, gets the ticker.
 - **Running `wineboot --init` at boot** for services and the KnownDlls: deferred by the owner (services to Phase 4, `\KnownDlls` to M5 if conformance shows the difference).
+
+## 2026-12-01: Claude Code workflow digest
+
+Proposals only. Window: changelog 2.1.331-2.1.333 and official pages not yet in this log.
+
+### 1. Worktrees from the PR branch
+- Source: [Worktrees](https://code.claude.com/docs/en/worktrees.md#choose-the-base-branch).
+- Says: subagent worktrees branch from the remote default branch unless `worktree.baseRef` is `"head"` (local `HEAD`, unpushed commits included).
+- Why: M4's retro: WP1 stopped at its base check; every brief opened with a hand-written reset.
+- Proposal: `"worktree": {"baseRef": "head"}` in `.claude/settings.json`. Keep the brief's reset one milestone as a check, then shorten `CLAUDE.md`'s delegation line.
+- Benefit/cost: one line; no stall, a step less per brief. Search-result issue titles say `"head"` resolved to `main` in some versions; cloud use unconfirmed.
+
+### 2. A compaction backstop
+- Source: [Model config](https://code.claude.com/docs/en/model-config#set-the-auto-compact-window); [changelog 2.1.333](https://code.claude.com/docs/en/changelog).
+- Says: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (minimum 100k; `350k` form) is for "scripts and cloud environments" and outranks other settings. 2.1.333: compaction no longer re-attaches files or saved tool results.
+- Why: M4: 169 coordinator requests above 300k, 59.1M cache reads (32 %); compacting at each crossing was estimated to save 25M.
+- Proposal: `env` in `.claude/settings.json`: `CLAUDE_CODE_AUTO_COMPACT_WINDOW=350k`, a backstop above trial 6's 300k line. Read [what survives compaction](https://code.claude.com/docs/en/context-window.md#what-survives-compaction) first (unread).
+- Benefit/cost: caps the stretch, owner present or not. Risk: compacting mid-planning or mid-triage loses state not yet in files; trial 6's lost-context rework measure decides.
+
+### 3. Do the path-scoped rules reach worktree agents?
+- Source: [Worktrees](https://code.claude.com/docs/en/worktrees.md#isolate-subagents-with-worktrees).
+- Says: a subagent in a worktree under `.claude/worktrees/` takes its starting instructions from the main conversation and doesn't load the worktree's `CLAUDE.md` or `.claude/rules/` as it reads files there.
+- Why: our four rules hold the retros' judgment fixes (Wine line citations, no silent drops), and the writers run in worktrees. Unclear whether the main checkout's `paths:` globs match there.
+- Proposal: test first: a builder in a worktree reads a file under `crates/x64wasm/` and quotes any rule in its context, or says none. If none, both agents' fixed rules gain "Read the area's rule file before editing".
+- Benefit/cost: test about 20k tokens (estimate); fix about 300 tokens per run.
+
+**Checked, nothing to adopt:** `REVIEW.md` (2.1.333 says local reviews read it; a docs summary says no); [`idleCompaction`](https://code.claude.com/docs/en/settings-reference#idlecompaction) (unread; may help the owner's pauses); Fable 5.2 (secondary sources: $8/$40 per M tokens; no evidence of ours); engineering posts since 10-13 (titles only); prompting guides (unread); Reddit blocked; community guides and awesome-claude-code: nothing new.
