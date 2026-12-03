@@ -20,7 +20,7 @@ test('hello.exe on Wine in a Worker', async ({ page }) => {
     worker.postMessage('run');
   }));
   const measured = `boot-to-exit ${r.bootMs?.toFixed(0)} ms; run-time translations ${r.translations}; ` +
-    `lazy bytes loaded ${r.lazy?.bytes} in ${r.lazy?.files} files`;
+    `lazy bytes loaded ${r.lazy?.bytes} in ${r.lazy?.files} files; short reads ${r.lazy?.blocks} blocks, ${r.lazy?.blockBytes} bytes`;
   console.log(`wine-hello: ${measured}`);
   test.info().annotations.push({ type: 'measured', description: measured });
 
