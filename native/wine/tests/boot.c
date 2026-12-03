@@ -397,6 +397,82 @@ static const char *nls_loaded( void )
     return NULL;
 }
 
+/* A symbolic link's target in dir, as text. */
+static const char *link_target( HANDLE dir, const WCHAR *name, char *out, size_t size )
+{
+    UNICODE_STRING str, target;
+    OBJECT_ATTRIBUTES attr;
+    WCHAR buf[MAX_PATH];
+    HANDLE link;
+    NTSTATUS status;
+
+    init_unicode_string( &str, name );
+    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, dir, NULL );
+    if ((status = NtOpenSymbolicLinkObject( &link, SYMBOLIC_LINK_QUERY, &attr ))) return tw_fail( "NtOpenSymbolicLinkObject: %#x", (unsigned)status );
+    target.Buffer = buf;
+    target.Length = 0;
+    target.MaximumLength = sizeof(buf) - sizeof(WCHAR);
+    status = NtQuerySymbolicLinkObject( link, &target, NULL );
+    NtClose( link );
+    if (status) return tw_fail( "NtQuerySymbolicLinkObject: %#x", (unsigned)status );
+    buf[target.Length / sizeof(WCHAR)] = 0;
+    ntdll_wcstoumbs( buf, wcslen( buf ) + 1, out, size, FALSE );
+    return NULL;
+}
+
+/* Whether dir holds the section name (NtOpenSection's status). */
+static NTSTATUS open_section( HANDLE dir, const WCHAR *name )
+{
+    UNICODE_STRING str;
+    OBJECT_ATTRIBUTES attr;
+    HANDLE section;
+    NTSTATUS status;
+
+    init_unicode_string( &str, name );
+    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, dir, NULL );
+    if (!(status = NtOpenSection( &section, SECTION_QUERY, &attr ))) NtClose( section );
+    return status;
+}
+
+/* \KnownDlls after the boot (section 8, "\KnownDlls (M5)"), as wineboot's
+ * create_known_dlls makes it: for the native machine the directory, its
+ * KnownDllPath link to system32, a section for each of the KnownDLLs key's
+ * names in the boot set (kernel32.dll, psapi.dll; looked up without case),
+ * for their imports (kernelbase.dll, which kernel32 imports and the key
+ * doesn't name), and none for a name outside the boot set (gdiplus.dll,
+ * whose file the prefix's drive_c doesn't get). The JS test writes the
+ * boot set with the install copies. For I386, which the server also
+ * reports, \KnownDlls32 and its link to syswow64, with no files there. */
+static const char *known_dlls( void )
+{
+    UNICODE_STRING str;
+    OBJECT_ATTRIBUTES attr;
+    HANDLE dir;
+    NTSTATUS status;
+    char target[MAX_PATH];
+    const char *detail;
+
+    init_unicode_string( &str, u"\\KnownDlls" );
+    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, 0, NULL );
+    if ((status = NtOpenDirectoryObject( &dir, DIRECTORY_QUERY | DIRECTORY_TRAVERSE, &attr ))) return tw_fail( "\\KnownDlls: %#x", (unsigned)status );
+    if ((detail = link_target( dir, u"KnownDllPath", target, sizeof(target) ))) goto done;
+    if (strcmp( target, "C:\\windows\\system32" )) { detail = tw_fail( "KnownDllPath is %s", target ); goto done; }
+    if ((status = open_section( dir, u"kernel32.dll" ))) { detail = tw_fail( "kernel32.dll: %#x", (unsigned)status ); goto done; }
+    if ((status = open_section( dir, u"PSAPI.DLL" ))) { detail = tw_fail( "PSAPI.DLL: %#x", (unsigned)status ); goto done; }
+    if ((status = open_section( dir, u"kernelbase.dll" ))) { detail = tw_fail( "kernelbase.dll: %#x", (unsigned)status ); goto done; }
+    if ((status = open_section( dir, u"gdiplus.dll" )) != STATUS_OBJECT_NAME_NOT_FOUND) { detail = tw_fail( "gdiplus.dll: %#x", (unsigned)status ); goto done; }
+    NtClose( dir );
+
+    init_unicode_string( &str, u"\\KnownDlls32" );
+    if ((status = NtOpenDirectoryObject( &dir, DIRECTORY_QUERY | DIRECTORY_TRAVERSE, &attr ))) return tw_fail( "\\KnownDlls32: %#x", (unsigned)status );
+    if ((detail = link_target( dir, u"KnownDllPath", target, sizeof(target) ))) goto done;
+    if (strcmp( target, "C:\\windows\\syswow64" )) { detail = tw_fail( "KnownDllPath32 is %s", target ); goto done; }
+    if ((status = open_section( dir, u"kernel32.dll" )) != STATUS_OBJECT_NAME_NOT_FOUND) detail = tw_fail( "kernel32.dll in \\KnownDlls32: %#x", (unsigned)status );
+done:
+    NtClose( dir );
+    return detail;
+}
+
 /* The fields of KUSER that differ from native Wine 11's (kuser.bin) by
  * design (section 10): those Wine fills from the clock, those that come from
  * the CPU (the translator's profile here, the host's CPU there), and the
@@ -454,6 +530,7 @@ static const struct tw_check checks[] =
     { "kuser", kuser },
     { "processor_environment", processor_environment },
     { "kuser_cpu", kuser_cpu },
+    { "known_dlls", known_dlls },
 };
 
 int tw_test_main( void )

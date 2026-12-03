@@ -2,7 +2,7 @@
 // target/wine"): reads target/wine (TW_WINE_DIR) and target/wine-unix
 // (TW_WINE_UNIX_DIR), and the run-time translator and floating-point helper
 // modules. createWineProcess (wine-process.mjs) takes what this returns.
-import { readFileSync, readdirSync, readlinkSync, lstatSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, readlinkSync, lstatSync, existsSync, openSync, readSync, closeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -27,13 +27,15 @@ const need = (path, how) => {
 
 /**
  * The prefix as made (wine-build.md, "The prefix"): top-level files,
- * directories, symlinks, and the paths of drive_c's files (installFiles),
- * whose install copies the boot set links (wine-unix.md, section 8).
+ * directories, symlinks, the paths of drive_c's files (installFiles),
+ * whose install copies the boot set links, and from M5 its data files
+ * (dataFiles: the installFiles that aren't PE files, without the .nls
+ * copies), which the boot set writes up front (wine-unix.md, section 8).
  */
 export function readPrefix(wineDir) {
   const dir = need(join(wineDir, 'wine-prefix'), 'run tests/wine/prepare.sh') + '/';
   const path = readFileSync(join(wineDir, 'wine-prefix.path'), 'utf8').trim();
-  const files = {}, dirs = [], links = [], installFiles = [];
+  const files = {}, dirs = [], links = [], installFiles = [], dataFiles = {};
   const walk = (rel) => {
     for (const name of readdirSync(dir + rel)) {
       const p = rel ? `${rel}/${name}` : name;
@@ -41,11 +43,25 @@ export function readPrefix(wineDir) {
       if (st.isSymbolicLink()) links.push([p, readlinkSync(dir + p)]);
       else if (st.isDirectory()) { dirs.push(p); walk(p); }
       else if (!rel) files[name] = readFileSync(dir + p);
-      else if (p.startsWith('drive_c/')) installFiles.push(p);
+      else if (p.startsWith('drive_c/')) {
+        installFiles.push(p);
+        if (!/\.nls$/i.test(p) && !isPe(dir + p)) dataFiles[p] = readFileSync(dir + p);
+      }
     }
   };
   walk('');
-  return { path, files, dirs, links, installFiles };
+  return { path, files, dirs, links, installFiles, dataFiles };
+}
+
+/** Whether a file starts with the `MZ` signature (wine-build.md, `dataFiles`). */
+function isPe(file) {
+  const fd = openSync(file, 'r');
+  try {
+    const mz = Buffer.alloc(2);
+    return readSync(fd, mz, 0, 2, 0) === 2 && mz[0] === 0x4d && mz[1] === 0x5a;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -61,6 +77,26 @@ export function nodeReader(wineDir, manifest) {
       throw new Error(`${join(wineDir, source)}: sha256 differs from boot-set.json's (rerun tests/wine/prepare.sh)`);
     }
     return bytes;
+  };
+}
+
+/**
+ * A synchronous ranged reader of target/wine by relative path, for a lazy
+ * node's short reads (lazy-node.mjs): a positioned read of the source file.
+ * A block isn't checked; the whole load is (nodeReader).
+ */
+export function nodeRangeReader(wineDir) {
+  return (source, offset, length) => {
+    const file = join(wineDir, source);
+    const fd = openSync(file, 'r');
+    try {
+      const bytes = new Uint8Array(length);
+      const n = readSync(fd, bytes, 0, length, offset);
+      if (n !== length) throw new Error(`${file}: read ${n} bytes at ${offset}, expected ${length} (rerun tests/wine/prepare.sh)`);
+      return { bytes };
+    } finally {
+      closeSync(fd);
+    }
   };
 }
 
@@ -84,6 +120,7 @@ export async function loadWineInputs(dirs = wineDirs()) {
     manifest,
     catalog,
     read: nodeReader(dirs.wine, manifest),
+    readRange: nodeRangeReader(dirs.wine),
     prefix: readPrefix(dirs.wine),
     overlay: readFileSync(dirs.overlay),
     moduleCache: new Map(),

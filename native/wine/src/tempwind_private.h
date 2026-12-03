@@ -170,6 +170,10 @@ extern int tw_boot_flags;
  * the full Windows status. */
 _Noreturn void tw_process_exit( int status );
 
+/* known_dlls.c (section 8, "\KnownDlls (M5)"): wineboot's create_known_dlls,
+ * from the wineboot skip (patch 0301, env.c's run_wineboot). */
+void tw_create_known_dlls( void );
+
 /* ---- The run loop ---- */
 
 /* run.c (section 12): runs translated code from the state block until the

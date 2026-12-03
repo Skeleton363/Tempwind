@@ -19,7 +19,15 @@ would; these are the changes the startup path needs.
 - The wineboot skip (env.c, run_wineboot): no wineboot process. It
   creates \KernelObjects\__wineboot_event, initializes KUSER, writes
   wineboot's seven KUSER fields (create_user_shared_data) from the
-  version, sets the event and waits on it as Wine does.
+  version, sets the event and waits on it as Wine does. From M5, after
+  the KUSER fields and before the event, it creates \KnownDlls as
+  wineboot's create_known_dlls does (tw_create_known_dlls,
+  native/wine/src/known_dlls.c); wineboot runs it after
+  create_user_shared_data too (programs/wineboot/wineboot.c L1888,
+  L1906). run_wineboot's one caller is build_initial_params (env.c
+  L1904), for a process started without parameters, as ours always is;
+  the path that finds the event already made (L1561) skips the skip and
+  only waits, as before.
 - No child processes (process.c, NtCreateUserProcess): it prints
   "tempwind: unsupported: NtCreateUserProcess <image>" and returns
   STATUS_NOT_SUPPORTED.
@@ -31,18 +39,19 @@ would; these are the changes the startup path needs.
 diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
 --- a/dlls/ntdll/unix/env.c
 +++ b/dlls/ntdll/unix/env.c
-@@ -59,6 +59,10 @@
+@@ -59,6 +59,11 @@
  #include "wine/condrv.h"
  #include "wine/debug.h"
  #include "unix_private.h"
 +#ifdef __wasm64__
 +#include "ddk/wdm.h"
 +extern const char *tw_launch_dir;  /* native/wine/src/boot.c */
++extern void tw_create_known_dlls( void );  /* native/wine/src/known_dlls.c */
 +#endif
  #include "locale_private.h"
  #include "error.h"
- 
-@@ -1397,6 +1401,12 @@
+
+@@ -1397,6 +1402,12 @@
  
      /* try to get it from the Unix cwd */
  
@@ -55,7 +64,7 @@ diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
      for (size = 1024; ; size *= 2)
      {
          if (!(cwd = malloc( size ))) break;
-@@ -1406,6 +1416,7 @@
+@@ -1406,6 +1417,7 @@
          cwd = NULL;
          break;
      }
@@ -63,7 +72,7 @@ diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
  
      /* try to use PWD if it is valid, so that we don't resolve symlinks */
  
-@@ -1554,6 +1565,9 @@
+@@ -1554,6 +1566,9 @@
      LARGE_INTEGER timeout;
      unsigned int status;
      int count = 1;
@@ -73,7 +82,7 @@ diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
  
      init_unicode_string( &nameW, eventW );
      InitializeObjectAttributes( &attr, &nameW, OBJ_OPENIF, 0, NULL );
-@@ -1566,6 +1580,22 @@
+@@ -1566,6 +1581,25 @@
      }
  
      virtual_init_user_shared_data();
@@ -90,6 +99,9 @@ diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
 +    user_shared_data->NtMinorVersion     = 0;
 +    user_shared_data->SuiteMask          = 0;
 +    wcscpy( user_shared_data->NtSystemRoot, rootW );
++    /* From M5, \KnownDlls, as wineboot makes it after create_user_shared_data
++     * (wine-unix.md, section 8, "\KnownDlls (M5)"). */
++    tw_create_known_dlls();
 +    NtSetEvent( handles[0], NULL );
 +    goto wait;
 +#endif

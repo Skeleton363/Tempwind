@@ -4,8 +4,9 @@
 // slots, the boot set, and `boot` in run mode. Then it links translated code
 // on demand, from the Unix side's plain imports:
 // - tw_image_mapped: an AOT module from the catalog when the image's path,
-//   sha256 and base match (wine-build.md, "The catalog"); otherwise a
-//   fallback, counted, and the image's code is translated at run time;
+//   sha256 and base match (wine-build.md, "The catalog"), nothing for a
+//   matching data entry (a resource DLL, M5); otherwise a fallback, counted,
+//   and the image's code is translated at run time;
 // - tw_translate: the run-time translator on the executable view, with the
 //   NULL, store and shared-memory flags; each translation is a fallback too;
 // - tw_invalidate: every module whose code overlaps the range goes, whole.
@@ -72,10 +73,13 @@ export async function sha256Hex(bytes) {
  * @param {WebAssembly.Module|Uint8Array} opts.fp  x64wasm_fp.wasm
  * @param {(source: string) => Uint8Array} opts.read  a file of target/wine by relative path, synchronously
  *   (the lazy nodes' sources, and catalog/<module>.wasm and .plan.json)
+ * @param {(source: string, offset: number, length: number) => {bytes: Uint8Array, whole?: boolean}} [opts.readRange]
+ *   a block of a lazy node's source, for its short reads (lazy-node.mjs; wine-unix.md, section 8, M5)
  * @param {object} opts.manifest  boot-set.json, parsed
  * @param {object|null} opts.catalog  catalog.json, parsed (null: every image falls back)
  * @param {{path: string, files: Record<string, Uint8Array>, dirs: string[], links: [string, string][],
- *   installFiles: string[]}} opts.prefix  readPrefix's (installFiles: drive_c's file paths, for the install copies)
+ *   installFiles: string[], dataFiles?: Record<string, Uint8Array>}} opts.prefix  readPrefix's (installFiles:
+ *   drive_c's file paths, for the install copies; dataFiles: the prefix's data files, written up front)
  * @param {Uint8Array} opts.overlay  native/wine/prefix/overlay.reg
  * @param {{name: string, bytes: Uint8Array}} opts.program  written up front at C:\tempwind\<name>
  * @param {{path: string, bytes?: Uint8Array, dir?: boolean, mtime: number}[]} [opts.files]  host files written into
@@ -117,8 +121,8 @@ export async function createWineProcess(opts) {
     translations: [],
     /** Modules removed by tw_invalidate. */
     invalidated: 0,
-    /** Lazy files loaded and their bytes (installBootSet). */
-    lazy: { files: 0, bytes: 0 },
+    /** Lazy files loaded whole, their bytes and paths, and the blocks of short reads (installBootSet). */
+    lazy: { files: 0, bytes: 0, paths: [], blocks: 0, blockBytes: 0 },
     /** Milliseconds from boot's entry to its return. */
     bootMs: null,
   };
@@ -175,6 +179,8 @@ export async function createWineProcess(opts) {
         stats.imageFallbacks.push({ path, base, reason: m.reason });
         return;
       }
+      // A data entry (a resource DLL; wine-build.md, "The catalog"): matched, nothing to link.
+      if (m.entry.data) return;
       // A module the catalog promises but that can't be linked stops loudly:
       // the throw unwinds through the Unix side and rejects boot.
       let r;
@@ -251,9 +257,9 @@ export async function createWineProcess(opts) {
   // 6. The boot set, and the launch directory.
   const loaded = installBootSet(host.FS, {
     prefixPath, prefixFiles: opts.prefix.files, prefixDirs: opts.prefix.dirs, prefixLinks: opts.prefix.links,
-    installFiles: opts.prefix.installFiles,
+    installFiles: opts.prefix.installFiles, prefixDataFiles: opts.prefix.dataFiles,
     lazy: manifest.filter((f) => f.lazy),
-    read,
+    read, readRange: opts.readRange,
     programs: { [programDos]: opts.program.bytes },
     overlay: opts.overlay,
   });
