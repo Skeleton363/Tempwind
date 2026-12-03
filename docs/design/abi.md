@@ -515,6 +515,7 @@ The two dispatchers are host functions: raw exports of the Unix side that Wine's
 | `__set_stack_limits` | `(base i64, end i64) -> ()` | M4. Added by `-sSTACK_OVERFLOW_CHECK=2`: the limits its check uses, set by JS for the thread it starts or resumes and for the scheduler's stack ("Green threads"). |
 | `tw_thread_main` | `(id i32) -> i32` | M4. Entered through `promising` once per spawned green thread, on its own stack. Returns 0 when the thread ended, `TW_THREAD_PROCESS_EXIT` (1) when the process exited on it (`wine-unix.md` v3, section 9). |
 | `tw_exit_status` | `() -> i32` | M4. The full Windows exit status recorded by process exit on a thread other than the main one. Stops loudly before one. |
+| `tw_syscall_stats` | `() -> i64` | M5. The address of the process's counts, two `u64`s: the syscalls the dispatcher made (both tables), then the periodic yields that switched (`wine-unix.md`, section 9). JS reads the address once before `boot`, and the counts when the process settles (`run-wine.mjs --stats`). |
 | `tw_test_main` | `() -> i32` | Harness modules only (`wine-unix.md`, section 10), entered through `promising`. |
 
 `tw_next_timeout`, `tw_run_timeouts` and the queries never block, so JS calls them directly, on the scheduler's stack from M4 ("Green threads"). In M2 and M3 they ran on the shadow stack below the suspended thread's frames.
