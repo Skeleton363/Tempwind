@@ -403,7 +403,17 @@ int32_t tw_syscall_dispatcher( uint64_t state_addr, int32_t entry, uint64_t ret 
     if (trace) trace_syscall( id, args, argbytes[num] );
     status = fns[num]( args );
     if (trace) trace_sysret( id, status );  /* L3293-3322 */
+    tw_stats.syscalls++;
+    green_current->syscalls++;
     return dispatcher_return( state, frame, status, ret );
+}
+
+/* run-wine.mjs --stats: the counts' address, a query JS calls once before
+ * boot and reads after the process settles. */
+struct tw_syscall_stats tw_stats;
+struct tw_syscall_stats *tw_syscall_stats( void )
+{
+    return &tw_stats;
 }
 
 /* Wine's __wine_unix_call_dispatcher (L3352-3464): RCX = the handle,

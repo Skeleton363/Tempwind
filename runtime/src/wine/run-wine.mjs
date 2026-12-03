@@ -93,5 +93,6 @@ if (stats) {
   console.error(`run-wine: fallbacks: ${s.imageFallbacks.length} images, ${s.translations.length} run-time translations`);
   for (const f of s.imageFallbacks) console.error(`run-wine:   ${f.path} at ${hex(f.base)}: ${f.reason}`);
   console.error(`run-wine: lazy nodes loaded ${s.lazy.files} files, ${s.lazy.bytes} bytes`);
+  console.error(`run-wine: syscalls ${s.syscalls}, periodic yields that switched ${s.yieldSwitches}`);
 }
 if (status !== undefined) process.exitCode = unixExitCode(status);

@@ -121,6 +121,9 @@ export async function createWineProcess(opts) {
     lazy: { files: 0, bytes: 0 },
     /** Milliseconds from boot's entry to its return. */
     bootMs: null,
+    /** The dispatcher's syscalls, and the periodic yields that switched (wine-unix.md, section 9). */
+    syscalls: null,
+    yieldSwitches: null,
   };
 
   // 1. Memory, env.table, env.depth.
@@ -243,6 +246,7 @@ export async function createWineProcess(opts) {
     alloc, free, fp, table, depth,
     pageFlagsAddr: raw.tw_page_flags(),
   });
+  const syscallStatsAt = Number(raw.tw_syscall_stats());
 
   // 5. The dispatchers: raw exports in env.table, and their lookup slots.
   linker.insert(SYSCALL_DISPATCHER, linker.addTableFunction(raw.tw_syscall_dispatcher), 0);
@@ -289,6 +293,9 @@ export async function createWineProcess(opts) {
         return status >>> 0;
       } finally {
         stats.bootMs = performance.now() - t0;
+        const counts = new BigUint64Array(memory.buffer, syscallStatsAt, 2);
+        stats.syscalls = Number(counts[0]);
+        stats.yieldSwitches = Number(counts[1]);
       }
     },
   };
