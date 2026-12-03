@@ -12,8 +12,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness, runChecks } from './harness-imports.mjs';
 
-/** A fresh instance of test-thread. */
-const start = (env = {}) => startHarness('thread', { env });
+/** A fresh instance of test-thread; poller_yields calls the syscall dispatcher, which needs the imports. */
+const start = (env = {}) => startHarness('thread', { env, imports: true });
 
 // The main thread of the process-exit checks sleeps 60 s; the status must
 // arrive well before that deadline (section 10).
@@ -24,7 +24,9 @@ const lines = (s) => s.split('\n').filter((l) => l);
 
 test('thread: the harness checks pass', async () => {
   const checks = ['switch_two_threads', 'join_and_exit_order', 'sigquit_kills_sleeper',
-    'kill_before_start', 'descriptor_table_entry'];
+    'kill_before_start', 'descriptor_table_entry',
+    // section 9, "The periodic yield (M5)": a polling thread lets a woken one run
+    'poller_yields'];
   const h = await start();
   await runChecks(h, checks);
   const { out } = h;
