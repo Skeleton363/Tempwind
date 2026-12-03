@@ -1326,8 +1326,8 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 | WP3: l2_seh (merged, `d7cc964`) | builder | after the contracts, in parallel | decision 7: `tests/native/l2_seh.c`, `.expected`, `.exitcode`; `tests/native/build.sh` and its sha256 line; `ci.yml`'s census list (L94-97), `l2-exes` artifact (L196-201) and Windows loop (L259); `tests/wine/prepare.sh`'s copy line (L113); `catalog.mjs` PROGRAMS. Not `programs.test.mjs`: the coordinator adds the entry after WP1 and WP2 merge, since it passes on our Wine only with both | the same stdout and exit code under native Wine 11 here and on windows-2025 in CI |
 | WP4: the conformance runner and CI (merged, `0029e38`) | builder | after WP3 merges (they share `catalog.mjs` and `prepare.sh`) | decision 8: `tests/conformance/*`, the shared environment module with `tests/sevenzip/matrix.mjs`, `catalog.mjs --tests`, `prepare.sh`, `run-wine.mjs`'s exit, `wine-unix.yml`'s conformance and record jobs, unit tests in `tests/node/`, `docs/dev/commands.md` | a full local run of both exes on the port as it is (the "before" table and its times); the workflow steps run locally with stub tools; CI green |
 | WP5: triage (merged, `ab49203`; the coordinator's doc commit `427bdbe` and citation fix `a5655c5`) | deep-worker | after WP1, WP2 and WP4 merge and the lock bump | the owner's decision: the first full table (status and cause per unit); fixes through `/diverge`, each from a failing check | the table in this note; each in-scope cause fixed or recorded with its reason |
-| WP6: `sync`'s memory, then `pipe`'s yield (paused 2026-11-30: part 1 on `m5-wp6-wip`, "M5 progress") | deep-worker | after WP5's merge; the yield (part 2, by message) after part 1's report | decision 9: kernel32 `sync` grows to 12 GB and is killed ("After WP5" below), a crash on a Phase 2 path; the cause found and fixed from a failing check, in `native/wine/**` or `runtime/src/wine/**`, and the runner's `exec()` (`tests/conformance/`), the second cause. Then the owner's `pipe` fix: `wine-unix.md` section 9, "The periodic yield (M5)" | `sync` runs to the 300 s limit with its memory bounded (peak RSS before and after; it can't end, "M5 progress"); `pipe` no longer hangs (a check that hangs first); `--stats` gives the syscalls and the yield's switches, for the 7-Zip matrix and both benchmarks before and after; `test:wine`, `test:node`, the 7-Zip matrix and both exes |
-| WP7: the boot set's gaps (paused 2026-11-30: WIP on `m5-wp7-wip`, "M5 progress") | deep-worker | after the contract commit: `wine-unix.md` section 8 ("`\KnownDlls` (M5)", "the prefix's data files", "Lazy nodes", the browser host) and `wine-build.md` ("Resource DLLs (M5)", the catalog's data entries, `prefix.json`'s `dataFiles`) | the owner's three: `\KnownDlls` with ranged lazy reads (kernel32 `module`), the prefix's data files with `win.ini` and `system.ini` (`profile`), `tzres.dll` as a resource DLL (`time`). Files: `native/wine/src/boot.c` (or a new file beside it), `boot-set.mjs`, `lazy-node.mjs`, `node-files.mjs`, `web-files.mjs`, `aot-catalog.mjs`, `wine-process.mjs`, `tests/wine/catalog.mjs`, `prepare.sh`, `tests/browser/server.mjs` | kernel32 `module`'s `test_known_dlls_load`, `profile`'s first case and `time`'s name checks pass; a host test for ranged reads; boot time and lazy bytes at boot before and after, in Node and Chromium; the memory after a run that loads `tzres.dll`; `test:wine`, `test:node`, `test:browser:wine`, the matrix and both exes |
+| WP6: `sync`'s memory, then `pipe`'s yield (done; merged on `m5-coord-wip` as `a761d17`, verification pending: "M5 progress") | deep-worker | after WP5's merge; the yield (part 2, by message) after part 1's report | decision 9: kernel32 `sync` grows to 12 GB and is killed ("After WP5" below), a crash on a Phase 2 path; the cause found and fixed from a failing check, in `native/wine/**` or `runtime/src/wine/**`, and the runner's `exec()` (`tests/conformance/`), the second cause. Then the owner's `pipe` fix: `wine-unix.md` section 9, "The periodic yield (M5)" | `sync`'s memory bounded (peak RSS before and after); `pipe` no longer hangs (a check that fails without the yield); `--stats` gives the syscalls and the yield's switches, for the 7-Zip matrix and both benchmarks before and after; `test:wine`, `test:node`, the 7-Zip matrix and both exes |
+| WP7: the boot set's gaps (done; merged on `m5-coord-wip` as `aed733c`, verification pending: "M5 progress") | deep-worker | after the contract commit: `wine-unix.md` section 8 ("`\KnownDlls` (M5)", "the prefix's data files", "Lazy nodes", the browser host) and `wine-build.md` ("Resource DLLs (M5)", the catalog's data entries, `prefix.json`'s `dataFiles`) | the owner's three: `\KnownDlls` with ranged lazy reads (kernel32 `module`), the prefix's data files with `win.ini` and `system.ini` (`profile`), `tzres.dll` as a resource DLL (`time`). Files: `native/wine/src/boot.c` (or a new file beside it), `boot-set.mjs`, `lazy-node.mjs`, `node-files.mjs`, `web-files.mjs`, `aot-catalog.mjs`, `wine-process.mjs`, `tests/wine/catalog.mjs`, `prepare.sh`, `tests/browser/server.mjs` | kernel32 `module`'s `test_known_dlls_load`, `profile`'s first case and `time`'s name checks pass; a host test for ranged reads; boot time and lazy bytes at boot before and after, in Node and Chromium; the memory after a run that loads `tzres.dll`; `test:wine`, `test:node`, `test:browser:wine`, the matrix and both exes |
 | Cleanup (trial 8) | `/simplify` reviewers, a builder | after WP6 | the milestone's added and changed code | each finding applied, or skipped with its reason |
 
 - **Hand-offs:** WP1 and WP4 may both touch `wine-process.mjs`; the coordinator resolves the merge. If WP1's checks need a fault program of their own, it is built through `prepare.sh` after WP3's merge.
@@ -1360,6 +1360,21 @@ At most two deep-workers at once and three subagents in all. Each brief resets i
 
 - **WP5:** two rules the contract didn't have, added before the merge in `427bdbe`: a request to a killed thread's pipe ends the thread, as the native `EPIPE` does (`wine-unix.md` section 7), and a trailing slash after a file is `ENOTDIR` (section 8). "Risks" gains the starvation of a thread that never waits (kernel32 `pipe`). One citation was off by two lines (`server/thread.c` L1626 for L1628), fixed in `a5655c5`. WP5's fix lets kernel32 `sync` run past its old loud stop, and it then grows by about 65 MB/s: at `--jobs 4` the kernel killed it at 12.3 GB after 170 s, while WP5's run saw it reach `NtCreateUserProcess` at 189 s and the kernel kill `pipe`. So the unit's status depends on memory, and WP6 fixes it.
 - **WP4:** nothing differs from the contract. Beyond it: `build`'s catalog gate runs with `--tests`, so the `conformance` job's catalog comes from `build` like the rest of its inputs; the test exes are lazy entries of the boot set; `conformance` has `timeout-minutes: 180`, not yet measured on CI's runner. The Unix side CI published from `092c2c0` is byte-identical to the local build.
+- **WP7:** four differences from the contract, written into `wine-unix.md` section 8 before the merge (`ec0a8b2`):
+  - the copy is `native/wine/src/known_dlls.c`, and patch 0301's wineboot skip calls it;
+  - it reads the machines from the server's `supported_machines` (`unix/system.c` L4042-4065). `NtQuerySystemInformationEx` first runs `init_logical_proc_info` (L3947), whose fixme would reach every program's stderr;
+  - a registry value that wineboot would leave unterminated is skipped (undefined in wineboot);
+  - `\KnownDlls32` exists, with only its `KnownDllPath` link, since our server reports I386 too.
+
+  Its new host tests use functions the old code doesn't have, so they couldn't fail first. The checks that did: the boot harness's `known_dlls` (`\KnownDlls: 0xc0000034` without the call) and the three kernel32 units.
+- **WP6:**
+  - **`sync`'s memory had two causes:**
+    - `run-wine.mjs` gave the guest's stdout to `process.stdout.write`, which queues what a full pipe can't take. Only Node's event loop drains that queue, and it doesn't run while translated code does. `sync-write.mjs` now writes synchronously (section 8, "The host's end in Node (M5)", `027f7e4`).
+    - The runner's `exec()` kept one Buffer per `data` event, about 500 bytes for each 9-13-byte write. `tests/conformance/exec.mjs` now holds a unit's output as bytes.
+  - **`--stats` reads the counts through a new raw export,** `tw_syscall_stats`. `abi.md`'s host entries now list it (`50f06c8`), and `link.test.mjs` checks it (`a8c1b2c`).
+  - **`sync` ends, against the contract.** `NtDelayExecution` yields before it sleeps (`unix/sync.c` L2452). So `test_apc_deadlock`'s `Sleep(1)` resumes at the poller's next periodic yield, finds its deadline passed, and returns. Section 9 and "Risks" now say so (`50f06c8`). A thread that has blocked until a deadline is still starved by a poller.
+  - **The check fails in bounded time** (16,384 polls) instead of hanging as the row asked, which is better for a test.
+  - **Kernel32's checks rate:** `sync` now runs about 170,000 checks that fail because child processes are Phase 4. So kernel32's checks rate falls about 4 points, though no unit is worse. The rate counts every executed check alike, so one unit that loops on a failing check can move it.
 
 ### The first conformance table (2026-11-29, `0029e38`)
 Run locally on the merged port, `--jobs 4` on 4 cores: ntdll 23 s, kernel32 322 s. Every unit had the same status in WP4's earlier run.
@@ -1389,7 +1404,7 @@ Across the three local runs, kernel32 `time` fails 6 or 7 checks and ntdll `time
 - **Recorded, a contract change first** (the owner decides, below): kernel32 `pipe` hangs because a thread polls `PeekNamedPipe` in a loop (`dlls/kernel32/tests/pipe.c` L1210) and green threads switch only at a wait (`wine-unix.md`, "Risks"; a fix is a yield every N syscalls in section 9); kernel32 `module` fails 6 checks for want of `\KnownDlls`: a known DLL loads from system32 even when the search is limited to the application or user directories (`module.c` L1930-1956; M4's deferral says M5, with ranged lazy reads); kernel32 `profile` fails 3 because the boot set links only closure PE files from the prefix, so `drive_c/windows/win.ini` and `system.ini` are missing (`GetPrivateProfileIntA` on win.ini returns the default, `profile.c` L95-101); kernel32 `time` fails 4 because `tzres.dll` is outside the closure, so `GetTimeZoneInformation` keeps `@tzres.dll,-47168` (`time.c` L990-1008).
 - **Recorded, a missing subsystem:** a Unix library we don't build (kernel32 `loader`: secur32's, a loud stop by section 2; Wine answers `STATUS_DLL_NOT_FOUND` when its `dlopen` fails); no mount manager, which needs child processes (kernel32 `drive`, `volume`, `mailslot`, parts of both `file` units); MEMFS has no xattrs (DOS attributes, reparse points: ntdll `directory`, most of both `file` units), no hard links, and file times only to the millisecond; no file change notifications (both `change` units); `cmd.exe` and `regedit.exe` aren't in the boot set.
 
-## M5 progress (paused 2026-11-30)
+## M5 progress (paused 2026-12-03)
 **Committed and pushed** on `claude/stoic-ride-hyjt1a`:
 - `38fb21f`: the plan, the research pass (`docs/dev/research.md`, "2026-11-28") and the planning ledger lines;
 - `56a60e3`: `FAULT_BREAKPOINT` 7 and `FAULT_CODE_WRITE` 8 in `abi.rs`, the generated `abi.h` and `abi.mjs`, and `abi.md`'s M5 parts. Passing: `cargo test -p x64wasm --test c_header`, `node --test tests/node/abi-header.test.mjs`, `cargo fmt --all --check`;
@@ -1412,28 +1427,8 @@ Across the three local runs, kernel32 `time` fails 6 or 7 checks and ntdll `time
 
 - `427bdbe`: the contract after WP5's report; `09e7bfd`: the owner's choice; `ab49203`: the merge of WP5; `a5655c5`: the citation fix. On the merged head: `native/wine/build.sh` with every gate, `test:wine` 69 of 69, `test:node` 74 of 74, the 7-Zip matrix 138 of 138 (65 s), and both exes as "After WP5" gives them.
 - `745f596`: the contracts for the owner's four fixes ("Resumed (2026-11-30)" below), the WP6 and WP7 rows, and the ledger lines of the three Explore runs.
-- At this pause: `027f7e4`, `wine-unix.md` section 8's "The host's end in Node (M5)" (WP6's first fix, ahead of its merge); this note; and the ledger lines of WP6's and WP7's runs so far.
-
-**In progress (paused 2026-11-30, about 17:35 UTC).** `/pause` stopped both deep-workers, and their work is on their tracks:
-- **WP6, part 1 (`sync`'s memory):** `m5-wp6-wip` = `06409d0`, based on `92a9883`. Part 2, the yield, hasn't started.
-  - **`b52a0e4`, cause 1, reviewed:**
-    - **The cause:** `run-wine.mjs` gave the guest's stdout to `process.stdout.write`, which queues what a full pipe can't take. Only Node's event loop drains that queue, and it doesn't run while translated code does.
-    - **The fix:** `runtime/src/wine/sync-write.mjs` writes with `writeSync` and waits 1 ms on `EAGAIN` (section 8, "The host's end in Node (M5)").
-    - **The check:** `tests/wine/stdio-write.test.mjs` failed on the old writer.
-    - **Its tests, as the agent ran them:** `test:wine` 70 of 70, `test:node` 74 of 74, and the 7-Zip matrix 138 of 138.
-  - **`06409d0`, cause 2, not yet reported or reviewed:**
-    - **The cause:** the runner's `exec()` kept one Buffer per `data` event. The guest writes in 9-13-byte pieces, so that cost about 500 bytes per write, 1.06 GB at 55 s.
-    - **The fix:** `exec()` moves to `tests/conformance/exec.mjs` and holds a unit's output as bytes.
-    - **The check:** `tests/node/conformance-exec.test.mjs`.
-  - **Peak RSS** for `--only sync`, the runner and its children:
-    - before: 2.3 GB at 40 s, growing about 60 MB/s in `run-wine`;
-    - after `b52a0e4`: 5.8 GB at the 300 s limit, with `run-wine` near 470 MB.
-  - **`sync` can't end in M5, even after part 2.** `CreateProcessA` fails (child processes are Phase 4), so in `test_apc_deadlock`, `apc_deadlock_thread` fails its checks in a loop that never waits (`dlls/kernel32/tests/sync.c` L2812-2832). Meanwhile the main thread calls `Sleep(1)` on each pass (L2885). Deadlines run only when no thread is runnable (section 9, "The JS scheduler"), so that thread never wakes. This is the poller vs sleeper case in "Risks". WP6's done-when says so.
-- **WP7:** `m5-wp7-wip` = `d7e4d22`, a WIP commit based on `745f596`. All four parts are written but unverified, and there is no report. Its last step: a check had failed first, as it should, and it was enabling the call and rebuilding.
-  - `native/wine/src/known_dlls.c` (new) is our copy of `create_known_dlls`, called from the wineboot skip in `0301-ntdll-startup.patch`.
-  - Ranged reads are in `lazy-node.mjs`, `node-files.mjs` and `web-files.mjs`, and `Range` is in `tests/browser/server.mjs`.
-  - The resource DLLs, data entries and `dataFiles` are in `tests/wine/catalog.mjs`, `aot-catalog.mjs` and `boot-set.mjs`.
-  - Its checks are in `native/wine/tests/boot.c`, `boot.test.mjs`, `host.test.mjs`, `catalog-prefix.test.mjs` and `browser-server.test.mjs`.
+- At the pause of 2026-11-30: `027f7e4`, `wine-unix.md` section 8's "The host's end in Node (M5)" (WP6's first fix, ahead of its merge); this note; and the ledger lines of WP6's and WP7's runs so far.
+- At the pause of 2026-12-03: this note and the ledger lines of WP6's and WP7's resumed runs.
 
 **Resumed (2026-11-30):**
 - `wine-unix.yml` run 46318752663 on `e1c2f04` was green in every job. Its `conformance` job took 6.5 min and gave "After WP5"'s table, with kernel32 `pipe` timed out at 300 s and `sync` not killed there.
@@ -1449,37 +1444,63 @@ Across the three local runs, kernel32 `time` fails 6 or 7 checks and ntdll `time
 
 **Chosen by the owner (2026-11-29):** all four causes under "Recorded, a contract change first": `pipe`'s yield, `\KnownDlls` with ranged lazy reads, `win.ini` and `system.ini`, and `tzres.dll`. The coordinator commits their contracts, then briefs them (WP6's second part, WP7).
 
-**Next:** verify and merge WP6's part 1 (`027f7e4` is already before it); then WP6's part 2; finish, verify and merge WP7; then the cleanup pass (trial 8) and `/milestone-close`.
+**Resumed (2026-12-03):** the owner said "continue". WP6 and WP7 resumed by message, side by side on this 4-CPU, 15 GB machine. WP6's two parts merge once, since a separate merge of part 1 would have run the heavy checks beside both agents.
 
-**How to resume** (a fresh session, from `claude/stoic-ride-hyjt1a`'s head; in the session that paused, a message resumes each stopped agent with its context):
-1. **Read** this M5 section: the work-package table (WP6's and WP7's rows), "Found at the merges" and "After WP5". Then the contracts:
-   - `wine-unix.md` section 8: "stdio, as FIFOs", "`\KnownDlls` (M5)", "the prefix's data files", "Lazy nodes" and the browser host;
-   - section 9: "The periodic yield (M5)";
-   - `wine-build.md`: "Resource DLLs (M5)", "The catalog" and `prefix.json`.
-2. **Inputs,** in the coordinator's checkout:
-   - `tests/wine/prepare.sh --fetch --all --tests`, then `native/wine/build.sh`, since the lock's `wine-unix-092c2c0` predates WP5's fixes;
+**Done, on `m5-coord-wip`, not yet verified or on the PR branch:**
+- `ec0a8b2`: `wine-unix.md` section 8, `\KnownDlls` as WP7 built it ("Found at the merges");
+- `aed733c`: the merge of WP7 (tip `c4a6177`);
+- `50f06c8`: `abi.md` lists `tw_syscall_stats`; section 9 and "Risks": a sleep that has expired returns at the poller's yield;
+- `a761d17`: the merge of WP6 (tip `6878470`), keeping `run-wine.mjs`'s two `--stats` lines;
+- `a8c1b2c`: `link.test.mjs` checks the `tw_syscall_stats` export;
+- a merge of this note.
+
+On that head, `tests/wine/prepare.sh --all --tests` passed: `native/wine/build.sh` with every gate (51 s), the catalog's 85 modules plus the data entry for `tzres.dll`, and a boot set of 164 files. Nothing else has run on it.
+
+**What the agents reported.** Each ran on its own track, on a shared machine, so the times are rough.
+- **WP7:**
+  - kernel32 `module` went from 6 failures to 0, `profile` from 3 to 0, and `time` from 6-7 to 2-3. What `time` still fails is decision 6's two cycle-time checks and a timing flake.
+  - kernel32 `actctx` still ends at `NtCreateUserProcess`, now with 3,296 checks and 14 failures (3,217 and 15 before).
+  - ntdll in full matches "After WP5": 11 of 26 units ok.
+  - `test:wine` 74 of 74, `test:node` 74 of 74, `test:browser:wine`, and the 7-Zip matrix 138 of 138.
+  - **hello, before and after:**
+    - Node boot: 480 to 575 ms (median of 5);
+    - lazy files loaded whole: 12 (9.57 MB) to 13 (9.61 MB). The 13th is `tzres.dll`;
+    - short reads: 55 blocks, 3.57 MB;
+    - Chromium boot: 905-1,118 to 1,191-1,414 ms. That is the cost of the 55 synchronous range requests that "Risks" foresaw. Its remedy, a prefetch recorded at packaging, is Phase 3.
+  - **Memory** after a run that loads `tzres.dll`: 6,016 to 6,144 MiB, the 128 MiB the contract predicted.
+- **WP6:**
+  - **Part 1:**
+    - `conformance-exec.test.mjs` fails on the old `exec()`, holding 23.8-31.7 MB against a 16 MiB limit.
+    - `sync`'s peak RSS (the runner and its children) was 2.3 GB at 40 s and growing. It is now 751 MB (the runner 186 MB, `run-wine` 425 MB), until the timeout at 300 s.
+  - **Part 2:**
+    - `poller_yields` (the `thread` harness) fails without the yield ("didn't run in 16384 polls") and passes with it.
+    - kernel32 `pipe` now ends at `NtCreateUserProcess` in 5 s (10,699 syscalls, 8 periodic switches). `sync` ends at the same stop, in 31 s (2,002 switches).
+    - The matrix went from 194 to 197 s, CoreMark from 7,388 to 7,231, and `7z b` from 1,328 to 1,310 MIPS. That is noise, since neither benchmark made a periodic switch (150 and 3,480 syscalls). N stays 1024.
+  - **Both exes:**
+    - units unchanged: kernel32 11 of 33, ntdll 11 of 26;
+    - kernel32's checks rate 95.8 %, 4.21 points down, all from `sync`'s 170,082 newly run checks. They fail because `CreateProcessA` does (child processes are Phase 4).
+  - `test:wine` 70 of 70, `test:node` 75 of 75.
+
+**In progress:** nothing. No agent runs.
+
+**Next:** finish verifying `m5-coord-wip`'s head. Then the PR branch, the table "After WP6 and WP7" and one CI check. Then the cleanup pass (trial 8) and `/milestone-close`.
+
+**How to resume** (a fresh session, from `claude/stoic-ride-hyjt1a`'s head):
+1. **Read** this M5 section: the work-package table, "Found at the merges" and "After WP5".
+2. **The head:** in the coordinator's checkout, `git fetch origin m5-coord-wip && git checkout -B m5-coord FETCH_HEAD`. That head has both merges and this note.
+3. **Inputs:**
+   - `tests/wine/prepare.sh --all --tests`, which builds the Unix side and the catalog from the tree (no `--fetch`);
    - the baselines: `scripts/fetch-artifact.sh "$(cat tests/targets/wine.lock)" baseline-windows.json target/baselines`, and the same for `baseline-wine.json`.
-3. **WP6, part 1:**
-   - `git merge --no-ff origin/m5-wp6-wip`;
-   - check that `node --test tests/node/conformance-exec.test.mjs` fails with `b52a0e4`'s runner;
-   - run step 6's checks, with peak RSS for `node tests/conformance/run-baseline.mjs --platform tempwind --exe target/wine/pe/tests/kernel32_test.exe --only sync --out OUT.json`;
-   - record the table against "After WP5".
-4. **WP6, part 2:** brief a deep-worker from WP6's row and section 9's "The periodic yield (M5)", on the merged head, with track `m5-wp6-wip`. It is done when:
-   - kernel32 `pipe` ends, and a check hung before the fix;
-   - `--stats` gives the syscalls and switches for the 7-Zip matrix and both benchmarks, before and after.
-   - `sync` stays a timeout (above).
-5. **WP7:** brief a deep-worker to finish from `m5-wp7-wip` (`d7e4d22`). Its first step checks out that track's head, not the PR branch's. Then:
-   - `tests/wine/prepare.sh --all --tests` and `native/wine/build.sh`;
-   - each check, failing first on `745f596`;
-   - its row's done-when.
-   WP6 and WP7 both change `run-wine.mjs` and `wine-process.mjs`; the coordinator resolves that at the second merge.
-6. **Each merge:**
-   - `native/wine/build.sh`, and `prepare.sh --all --tests` for WP7;
-   - `test:wine`, `test:node`, and `test:browser:wine` for WP7;
+4. **Verify,** with no agent running:
+   - `npm run test:wine`, `npm run test:node` and `npm run test:browser:wine`;
    - the 7-Zip matrix (138 of 138);
-   - both exes at `--jobs 4`, with `rates.mjs` against both baselines and a table like "After WP5";
-   - the ledger line, push, and one look at `wine-unix.yml`'s `conformance` job.
-7. **Then** the cleanup pass (trial 8) and `/milestone-close`. The ledger has lines for WP6's and WP7's runs up to this pause. A resumed run adds its increment (`agent-usage.mjs --since`); a fresh agent gets its own line.
+   - both exes at `--jobs 4` (`node tests/conformance/run-baseline.mjs --platform tempwind ...`), with `rates.mjs` against both baselines. This gives a table like "After WP5", where kernel32 `module`, `profile`, `time`, `pipe` and `sync` should have moved as above;
+   - both benchmarks (`docs/dev/commands.md`: CoreMark and `7z b`) and hello's boot with `--stats`, to replace the numbers WP6 and WP7 measured on a shared machine.
+5. **If all pass:**
+   - push the head to `claude/stoic-ride-hyjt1a`, a fast-forward;
+   - record "After WP6 and WP7", and mark WP6's and WP7's rows merged;
+   - push, and look once at `wine-unix.yml`'s `conformance` job.
+6. **Then** the cleanup pass (trial 8) and `/milestone-close`. The ledger already has WP6's and WP7's runs.
 
 ## What works
 
@@ -1627,7 +1648,7 @@ Across the three local runs, kernel32 `time` fails 6 or 7 checks and ntdll `time
 
 ## Next step: M5, "Exceptions and conformance tracked", in a new session
 
-**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP5 are merged, the conformance table after WP5 is recorded, the owner chose all four contract-first causes for M5 and their contracts are committed (2026-11-30), and "M5 progress (paused 2026-11-30)" says what is in progress and how to resume. The rest of this section is M4's hand-off.
+**M5 is in progress** (2026-11-28): its decisions and work-package table are under "M5" above, its contracts are committed, WP1-WP5 are merged, the conformance table after WP5 is recorded, the owner chose all four contract-first causes for M5 and their contracts are committed (2026-11-30), and "M5 progress (paused 2026-12-03)" says what is in progress and how to resume. The rest of this section is M4's hand-off.
 
 **M4 is done: the 7-Zip matrix gives 138 of 138 on Wine, CoreMark validates, both benchmarks are tracked on Wine, win32u loads, guest threads are green threads, and the shim is deleted.** Its draft PR, "[Phase 2] Console programs on Wine", waits for the owner's review and merge. It asks for a human review of `signal_wasm64.c`, `green.c` and `green_pthread.c`. M5 starts from `main` after it.
 
