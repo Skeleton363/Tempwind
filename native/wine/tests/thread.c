@@ -434,6 +434,107 @@ static const char *descriptor_table_entry( void )
     return NULL;
 }
 
+/* ---- the periodic yield (M5) ---- */
+
+/* The dispatcher (src/signal_wasm64.c) and the generated table's names. */
+int32_t tw_syscall_dispatcher( uint64_t state, int32_t entry, uint64_t ret );
+extern const char *const tw_syscall_names[];
+extern const unsigned int tw_syscall_count;
+
+#define POLL_RET   0x180001234ull           /* [RSP]: the thunk's return address */
+#define POLL_LIMIT (16 * TW_YIELD_EVERY)    /* well past the yield: then it never comes */
+
+/* A guest's poll loop, as kernel32's pipe test polls PeekNamedPipe
+ * (dlls/kernel32/tests/pipe.c L1210): one NtQueryPerformanceCounter, a
+ * syscall that never blocks, through the dispatcher as translated code calls
+ * it (syscall.c's setup: [RSP] the thunk's return address, the id in EAX,
+ * the arguments in R10 and RDX). */
+struct poller
+{
+    BYTE *state;
+    UINT64 *stack_top;
+    UINT id;
+    LARGE_INTEGER counter, freq;
+};
+
+static int poll_once( struct poller *p )
+{
+    UINT64 rsp = (UINT64)(ULONG_PTR)(p->stack_top - 8);
+
+    GPR( p->state, RSP ) = rsp;
+    *(UINT64 *)(ULONG_PTR)rsp = POLL_RET;
+    GPR( p->state, RAX ) = p->id;
+    GPR( p->state, R10 ) = GPR( p->state, RCX ) = (UINT64)(ULONG_PTR)&p->counter;
+    GPR( p->state, RDX ) = (UINT64)(ULONG_PTR)&p->freq;
+    return tw_syscall_dispatcher( (uintptr_t)p->state, 0, POLL_RET ) == TW_STATUS_RETURNED
+           && GPR( p->state, RAX ) == STATUS_SUCCESS;
+}
+
+static void WINAPI woken_once( void *arg )
+{
+    struct targ *a = arg;
+
+    a->flag = 1;  /* started: it waits */
+    if (wait_for( a->event_a )) thread_fail( a, "its event's wait failed" );
+    a->flag = 2;  /* ran after its wake */
+}
+
+/* Section 9, "The periodic yield (M5)": a thread that polls a syscall that
+ * never blocks lets a runnable thread run within TW_YIELD_EVERY syscalls
+ * of its last switch, and with none runnable its yields return at once.
+ * Without the yield the woken thread never runs, as pipe's client didn't. */
+static const char *poller_yields( void )
+{
+    struct targ a = { 0 };
+    UINT64 stack[64];
+    struct poller p = { .stack_top = stack + 64, .id = ~0u };
+    BYTE *saved_state = FRAME_STATE();
+    uint64_t switches;
+    HANDLE thread;
+    const char *detail = NULL;
+    unsigned int i;
+    int polls;
+
+    for (i = 0; i < tw_syscall_count; i++) if (!strcmp( tw_syscall_names[i], "NtQueryPerformanceCounter" )) p.id = i;
+    TW_EXPECT( p.id != ~0u );
+    TW_EXPECT( (p.state = aligned_alloc( 64, TW_STATE_SIZE )) );
+    memset( p.state, 0, TW_STATE_SIZE );
+    S64( p.state, TW_STATE_RFLAGS ) = 0x202;
+    S64( p.state, TW_STATE_CC_A ) = 0x202;
+    S32( p.state, TW_STATE_MXCSR ) = TW_INIT_MXCSR;
+    TW_EXPECT( (a.event_a = new_event( SynchronizationEvent, FALSE )) );
+    TW_EXPECT( (thread = spawn( woken_once, &a, 0 )) );
+    sched_yield();  /* it starts and waits; the switch resets this thread's count */
+    TW_EXPECT( a.flag == 1 );
+
+    /* woken, as pipe's client by its server's write: runnable, yet only
+     * a yield of the polling thread lets it run */
+    NtSetEvent( a.event_a, NULL );
+    switches = tw_stats.yield_switches;
+    for (polls = 0; a.flag == 1 && polls < POLL_LIMIT && !detail; polls++)
+        if (!poll_once( &p )) detail = "a poll didn't return STATUS_SUCCESS";
+    if (!detail && a.flag == 1) detail = tw_fail( "the woken thread didn't run in %d polls", POLL_LIMIT );
+    if (!detail && polls > TW_YIELD_EVERY) detail = tw_fail( "the woken thread ran after %d polls", polls );
+    if (!detail && tw_stats.yield_switches != switches + 1)
+        detail = tw_fail( "%llu periodic switches", (unsigned long long)(tw_stats.yield_switches - switches) );
+    if (!detail && wait_for( thread )) detail = "the thread didn't end";
+
+    /* nothing runnable: the polls go on, and no yield switches */
+    switches = tw_stats.yield_switches;
+    for (polls = 0; polls < 4 * TW_YIELD_EVERY && !detail; polls++)
+        if (!poll_once( &p )) detail = "a poll didn't return STATUS_SUCCESS";
+    if (!detail && tw_stats.yield_switches != switches)
+        detail = tw_fail( "%llu switches with nothing runnable", (unsigned long long)(tw_stats.yield_switches - switches) );
+
+    FRAME_STATE() = saved_state;
+    free( p.state );
+    NtClose( thread );
+    NtClose( a.event_a );
+    if (detail) return detail;
+    if (a.fail) return tw_fail( "the woken thread: %s", a.fail );
+    return NULL;
+}
+
 /* ---- the checks that end the process (alone) ---- */
 
 static void report( const char *name, const char *detail )
@@ -564,6 +665,7 @@ static const struct tw_check checks[] =
     { "sigquit_kills_sleeper", sigquit_kills_sleeper },
     { "kill_before_start", kill_before_start },
     { "descriptor_table_entry", descriptor_table_entry },
+    { "poller_yields", poller_yields },
     { "process_exit_from_thread", process_exit_from_thread, TW_ALONE },
     { "main_exit_parks", main_exit_parks, TW_ALONE },
     { "exit_with_two_alive", exit_with_two_alive, TW_ALONE },

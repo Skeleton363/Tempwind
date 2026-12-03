@@ -93,6 +93,7 @@ struct green_thread
     uint64_t sig_pending;
     uint64_t sig_blocked;     /* the thread's mask; SIGQUIT is never blocked */
     struct green_waiter *waiter;  /* the wait it is in, which a signal ends */
+    uint32_t syscalls;        /* since its last switch: the periodic yield's count */
 };
 #define SIG_BIT(sig) ((uint64_t)1 << ((sig) - 1))  /* sig's bit in sig_pending and sig_blocked */
 extern struct green_thread *green_current;
@@ -113,6 +114,19 @@ void green_wake_queue( struct green_queue *queue, int all );
  * the deadlock report. */
 void green_runnable_add( int count );
 extern struct green_thread *green_parked;
+
+/* signal_wasm64.c (section 9, "The periodic yield (M5)"): a thread that has
+ * made TW_YIELD_EVERY syscalls since it last switched yields after each
+ * syscall. The process's counts, which tw_syscall_stats returns the address
+ * of for run-wine.mjs --stats: the syscalls the dispatcher made, both tables,
+ * and the periodic yields that switched. */
+#define TW_YIELD_EVERY 1024
+struct tw_syscall_stats
+{
+    uint64_t syscalls;
+    uint64_t yield_switches;
+};
+extern struct tw_syscall_stats tw_stats;
 
 /* green_pthread.c (wine-unix.md v3, sections 7 and 9): the live green thread
  * with that id, or NULL; whether the running thread is the main one; process

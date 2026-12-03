@@ -17,14 +17,14 @@
 // environment, and is killed (with its process tree) at the time limit.
 // --trace-dir keeps stderr of every unit as <exe>__<unit>.log (the +loaddll
 // traces the closure is computed from).
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, createWriteStream } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { causeOf, parseList, parseUnit, parseWineStatus } from './parse.mjs';
 import { envArgs } from '../wine/translated-env.mjs';
+import { exec as execIn } from './exec.mjs';
 
 const { values: o } = parseArgs({
   options: {
@@ -59,41 +59,8 @@ const wineArgs = (dir, args) => [
 const traceDir = o['trace-dir'] ? resolve(o['trace-dir']) : null;
 if (traceDir) mkdirSync(traceDir, { recursive: true });
 
-function killTree(child) {
-  try {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)]);
-    else process.kill(-child.pid, 'SIGKILL');
-  } catch { /* already gone */ }
-}
-
-/** Run a command; resolves {stdout, stderr, output (stdout then stderr), exit, timedOut, seconds}. */
-function exec(args, cwd, ms, stderrFile) {
-  return new Promise((done) => {
-    const t0 = performance.now();
-    const [cmd, ...rest] = args;
-    const child = spawn(cmd, rest, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
-    const chunks = [];
-    const err = [];
-    const file = stderrFile ? createWriteStream(stderrFile) : null;
-    child.stdout.on('data', (d) => chunks.push(d));
-    child.stderr.on('data', (d) => { err.push(d); file?.write(d); });
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; killTree(child); }, ms);
-    const finish = (exit) => {
-      clearTimeout(timer);
-      file?.end();
-      // Leftover children of a finished unit would hold the pipes open; the tree is gone by now.
-      done({
-        stdout: Buffer.concat(chunks).toString('latin1'),
-        stderr: Buffer.concat(err).toString('latin1'),
-        output: Buffer.concat([...chunks, ...err]).toString('latin1'),
-        exit, timedOut, seconds: (performance.now() - t0) / 1000,
-      });
-    };
-    child.on('error', (e) => { err.push(Buffer.from(String(e))); finish(null); });
-    child.on('close', (code) => finish(code));
-  });
-}
+/** Run a command in this run's environment (exec.mjs). */
+const exec = (args, cwd, ms, stderrFile) => execIn(args, cwd, ms, stderrFile, env);
 
 /** The command of one run: exec's argument list, and the fresh host directory of a translated run. */
 function command(args) {

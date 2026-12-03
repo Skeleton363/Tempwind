@@ -10,7 +10,8 @@
 //
 // The program is written to C:\tempwind\<name>.exe and runs in a fresh Wine
 // process with both memory checks on. Its stdout and stderr are this
-// process's (pipes to Windows: section 8, "stdio, as FIFOs"). The exit status
+// process's (pipes to Windows: section 8, "stdio, as FIFOs"), written
+// synchronously: a full pipe makes the guest's writer wait. The exit status
 // is native Wine's for the Windows status (unixExitCode: a nonzero status
 // with a zero low byte gives 1, otherwise its low 8 bits); --stats prints
 // the full status, the AOT links, the fallbacks and the bytes the lazy nodes
@@ -23,6 +24,7 @@ import { basename } from 'node:path';
 import { loadWineInputs } from './node-files.mjs';
 import { loadHostDir, writeBackHostDir } from './host-dir.mjs';
 import { createWineProcess, statusOfExit, unixExitCode } from './wine-process.mjs';
+import { writeAllSync } from './sync-write.mjs';
 
 const usage = 'usage: run-wine.mjs [--dir HOST] [--cwd C:\\DIR] [--env NAME=VALUE]... [--stats] FILE.exe [ARGS...]';
 const argv = process.argv.slice(2);
@@ -58,8 +60,9 @@ const proc = await createWineProcess({
   ...inputs,
   program: { name: basename(file), bytes: new Uint8Array(readFileSync(file)) },
   args: argv, cwd, env, files: hostTree,
-  stdout: (b) => process.stdout.write(b),
-  stderr: (b) => process.stderr.write(b),
+  // synchronously, waiting while the fd is full (sync-write.mjs)
+  stdout: (b) => writeAllSync(1, b),
+  stderr: (b) => writeAllSync(2, b),
 });
 let status;
 try {
@@ -90,5 +93,6 @@ if (stats) {
   console.error(`run-wine: fallbacks: ${s.imageFallbacks.length} images, ${s.translations.length} run-time translations`);
   for (const f of s.imageFallbacks) console.error(`run-wine:   ${f.path} at ${hex(f.base)}: ${f.reason}`);
   console.error(`run-wine: lazy nodes loaded ${s.lazy.files} files, ${s.lazy.bytes} bytes; short reads ${s.lazy.blocks} blocks, ${s.lazy.blockBytes} bytes`);
+  console.error(`run-wine: syscalls ${s.syscalls}, periodic yields that switched ${s.yieldSwitches}`);
 }
 if (status !== undefined) process.exitCode = unixExitCode(status);

@@ -16,6 +16,8 @@
  *   and unix calls"): host functions, raw exports of the guest-function type
  *   (state i64, entry i32, ret i64) -> i32. The frame record is the state
  *   block; the thread data keeps the rest of Wine's struct syscall_frame.
+ *   The syscall dispatcher counts each green thread's syscalls for the
+ *   periodic yield (section 9, M5).
  * - The context functions, with the FP conversion that agrees with the
  *   translator's fxsave (translator.md, "fxsave m512"); another
  *   thread's through the server, and the user APC's dispatch.
@@ -38,6 +40,7 @@
 #include "config.h"
 
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -403,7 +406,25 @@ int32_t tw_syscall_dispatcher( uint64_t state_addr, int32_t entry, uint64_t ret 
     if (trace) trace_syscall( id, args, argbytes[num] );
     status = fns[num]( args );
     if (trace) trace_sysret( id, status );  /* L3293-3322 */
+    tw_stats.syscalls++;
+    /* the periodic yield (section 9): after TW_YIELD_EVERY syscalls since the
+     * thread last switched, the runnable threads run first, before delivery
+     * point 3; with none, sched_yield returns at once. A switch resets the
+     * count (green_switch), so a zero count after it means one happened. */
+    if (++green_current->syscalls >= TW_YIELD_EVERY)
+    {
+        sched_yield();
+        if (!green_current->syscalls) tw_stats.yield_switches++;
+    }
     return dispatcher_return( state, frame, status, ret );
+}
+
+/* run-wine.mjs --stats: the counts' address, a query JS calls once before
+ * boot and reads after the process settles. */
+struct tw_syscall_stats tw_stats;
+struct tw_syscall_stats *tw_syscall_stats( void )
+{
+    return &tw_stats;
 }
 
 /* Wine's __wine_unix_call_dispatcher (L3352-3464): RCX = the handle,

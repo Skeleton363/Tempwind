@@ -96,6 +96,7 @@ int64_t green_switch( void )
     emscripten_stack_set_limits( (void *)base, (void *)end );
     _emscripten_stack_restore( sp );
     green_current = self;
+    self->syscalls = 0;  /* any switch resets the periodic yield's count (section 9) */
     tw_depth_set( depth );
     set_current_time();  /* the server's clock, at every switch (section 7); may set errno */
     errno = saved_errno;
