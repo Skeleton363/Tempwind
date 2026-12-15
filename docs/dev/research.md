@@ -406,3 +406,30 @@ Trial 6's lead was applied again: three Explore runs read the sources, one Plan 
 - **A view of the session section in the guest's file views:** they are copies, so win32u would read stale bytes. The server's reservation is the one memory both sides read, as KUSER is.
 - **A ticker Worker for KUSER's time:** our syscall dispatcher refreshes KUSER's clock at every entry (`set_current_time`, `native/wine/src/signal_wasm64.c` L239), and QPC and `GetProcessTimes` are syscalls, so `7z b`'s `GetTickCount` reads a fresh clock. Only a loop that reads `GetTickCount` with no syscall in it would see a frozen one. Measured first: such a spin, if one turns up, gets the ticker.
 - **Running `wineboot --init` at boot** for services and the KnownDlls: deferred by the owner (services to Phase 4, `\KnownDlls` to M5 if conformance shows the difference).
+
+## 2026-12-15: Claude Code workflow digest
+
+Proposals only. Window: after 11-21 (changelog 2.1.336-2.1.347); 8 searches, 6 fetches; Reddit blocked.
+
+### 1. A hook for trial 6's 300k line
+- Source: [hooks docs](https://code.claude.com/docs/en/hooks); [changelog](https://code.claude.com/docs/en/changelog) 2.1.341, 2.1.346.
+- Says: a `PostToolUse` hook gets `transcript_path` and can return `additionalContext`, injected as a reminder; `agent_id` marks subagents. `/compact` writes its summary with no draft first (2.1.341); 2.1.346 fixes lost conversation content.
+- Why: M4 missed its 300k rule twice; 169 requests above it read 59.1M. Compacting should be cheaper.
+- Proposal: `.claude/hooks/context-guard.mjs` under `PostToolUse` in `.claude/settings.json`. It skips subagents, reads the transcript's tail (as `scripts/context-usage.mjs` sums; here: 182k both ways, 46 ms) and, above 300k, at most every 15 requests, adds: file the work in progress, then ask the owner to /compact. `CLAUDE.md`'s context bullet shrinks.
+- Benefit/cost: the retro's estimate for acting at every crossing: 25M fewer reads (12% of 200.3M); about 40 lines. Measure: trial 6's (requests above 300k outside planning; M4: 169).
+
+### 2. `worktree.baseRef: "head"`
+- Source: [week 19 digest](https://code.claude.com/docs/en/whats-new/2026-w19); [worktrees docs](https://code.claude.com/docs/en/worktrees) (search summary only). From May; new to this log only.
+- Says: agent-isolation worktrees branch from `origin/<default>`; `"head"` uses local HEAD, unpushed commits included.
+- Why: M4: isolated agents start at `main`; WP1 failed its base check; every brief since carries a hand-written reset.
+- Proposal: `"worktree": {"baseRef": "head"}` in `.claude/settings.json`; after one milestone with no base failure, drop `CLAUDE.md`'s reset clause.
+- Benefit/cost: one line; a failure and a brief line go. Check: an isolated agent's first `git log -1` is the PR head.
+
+### 3. Coordinator effort (a repeat lead)
+- Source: [Fable 5.2 guide](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2#calibrate-effort), undated; ours runs Opus.
+- Says: `high` gives most of the gain; `xhigh` only "where you've measured a gain", at "many more tokens"; `max` is for ceilings; rerun the sweep, don't carry settings over.
+- Why: all 17 `main` lines are Opus at `max`; 11-14: about 23% of its spend is presumed thinking. The deep-worker pilot (-7%) never tested the coordinator.
+- Proposal: an M6 trial: `xhigh` for execution stretches; `max` for planning and the close's reviews.
+- Benefit/cost: unmeasured; `/effort` reverts. Measure output tokens and $ per request, rework and findings against M4.
+
+**Checked, nothing to adopt:** the engineering blog (nothing relevant since 11-21); HN's "task framing" study (preliminary, GPU kernels); `Fewer` (title only; Caveman's kind, 11-14). Unread, for budget: awesome-claude-code, skill libraries, changelog 2.1.331-2.1.335.
