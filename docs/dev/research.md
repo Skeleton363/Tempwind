@@ -406,3 +406,30 @@ Trial 6's lead was applied again: three Explore runs read the sources, one Plan 
 - **A view of the session section in the guest's file views:** they are copies, so win32u would read stale bytes. The server's reservation is the one memory both sides read, as KUSER is.
 - **A ticker Worker for KUSER's time:** our syscall dispatcher refreshes KUSER's clock at every entry (`set_current_time`, `native/wine/src/signal_wasm64.c` L239), and QPC and `GetProcessTimes` are syscalls, so `7z b`'s `GetTickCount` reads a fresh clock. Only a loop that reads `GetTickCount` with no syscall in it would see a frozen one. Measured first: such a spin, if one turns up, gets the ticker.
 - **Running `wineboot --init` at boot** for services and the KnownDlls: deferred by the owner (services to Phase 4, `\KnownDlls` to M5 if conformance shows the difference).
+
+## 2027-01-01: Claude Code workflow digest
+
+Proposals only. Window: after 12-15 (changelog 2.1.348-2.1.358); open digests #15, #18, #19 not repeated.
+
+### 1. Re-baseline for Opus 5.6 (12-21)
+- Source: [changelog 2.1.354](https://code.claude.com/docs/en/changelog), [guide](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#calibrate-effort).
+- Says: a level "doesn't produce the same amount of thinking" as on 5.5, and 5.6 "can read more". Levels and compact windows saved for 5.5 don't carry over.
+- Why: all 124 ledger lines say `opus`, `sonnet` or `haiku`, though transcripts hold the full id. The next milestone would mix two models per baseline.
+- Proposal: the ledger keeps the full id `agent-usage.mjs` prints, `main` lines too; `agent-stats.mjs` groups by it. The starter sets effort; a saved `max` won't apply. Rerun the effort sweeps (11-04 #2, 12-15 #3) on 5.6; effort changes [keep the cache](https://code.claude.com/docs/en/prompt-caching.md#changing-effort-level).
+- Benefit/cost: comparable trials; 5 lines.
+
+### 2. Subagents get a 5-minute cache
+- Source: [caching](https://code.claude.com/docs/en/prompt-caching.md#which-ttl-each-request-gets), [guide](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#cache-for-long-commands).
+- Says: on a subscription the main conversation gets one hour, subagents five minutes; `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` or a subagent's `experimental.cacheTtl` changes it. Anthropic: one hour cut long-command tasks 20-25 %.
+- Why: ledger, 178M subagent index: writes 19 %; runs over 45 s a request hold 26 %. A wait past five minutes rewrites the context. A 1-hour write costs 2x (price list, unread) against 1.25x: blanket 1h adds about 11 % and saves at most 6 %.
+- Proposal: `agent-usage.mjs` adds `recached` (writes after a 5-minute gap) and the 5m/1h split. Pilot 1h on `deep-worker.md` only if `recached` exceeds 40 % of its writes.
+- Benefit/cost: ceiling about 3 % of subagent index; 10 lines.
+
+### 3. Idle compaction
+- Source: [caching](https://code.claude.com/docs/en/prompt-caching.md#compacting-the-conversation), [costs](https://code.claude.com/docs/en/costs#background-token-usage), changelog 2.1.353.
+- Says: a long conversation left idle on the 1-hour TTL can be compacted; `idleCompaction: false` stops it.
+- Why: M4 logged "no auto-compaction"; trial 6 assumes filed state first. Idle compaction asks no one.
+- Proposal: keep the default. Trial 6 counts idle compactions and copies `/usage`'s "Prompt cache (main)" line into the `main` note; `idleCompaction: false` at the first lost-context rework. 11-15 #1's per-model window must name 5.6 (12-01 #2's env form likely needn't).
+- Benefit/cost: one note line.
+
+**Checked, nothing to adopt:** 5.6 guide's prompt snippets (API apps only); default subagent limit 64 (ours stays 3; extras queue); `/code-review` hides minor findings (2.1.348; M5's finding count may fall); engineering blog, awesome-claude-code: nothing found after 12-15; Reddit skipped (blocked before); HN/GitHub cache-TTL reports: April, secondhand.
